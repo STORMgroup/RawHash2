@@ -11,6 +11,7 @@
 #include "chain.h"
 #include "khash.h"
 #include "rextdata.h"
+#include "rplugin.h"
 
 #include <math.h>
 #include <float.h>  // for FLT_MAX
@@ -351,11 +352,22 @@ void ri_map_frag(const ri_idx_t *ri,
 
 		if (adj_peaks) ri_kfree(b->km, adj_peaks);
 	} else {
-		/* Default: full t-test event detection.
+		/* Default: full t-test event detection, or the --seg-plugin library.
 		 * For non-ext_pk paths, skip_first_events is applied after generation. */
-		events = detect_events(b->km, s_len, sig,
-			opt->window_length1, opt->window_length2, opt->threshold1, opt->threshold2, opt->peak_height,
-			opt->min_segment_length, opt->max_segment_length, mean_sum, std_dev_sum, n_events_sum, &n_events);
+		if (opt->seg_plugin) {
+			const ri_seg_plugin_t *sp = (const ri_seg_plugin_t*)opt->seg_plugin;
+			int n;
+			events = (float*)ri_kmalloc(b->km, s_len * sizeof(float));
+			if ((n = sp->events(sp->ctx, b->tid, sig, s_len, events)) < 0) {
+				fprintf(stderr, "[ERROR] segmentation plugin failed on read %s\n", qname);
+				exit(EXIT_FAILURE);
+			}
+			n_events = (uint32_t)n;
+		} else {
+			events = detect_events(b->km, s_len, sig,
+				opt->window_length1, opt->window_length2, opt->threshold1, opt->threshold2, opt->peak_height,
+				opt->min_segment_length, opt->max_segment_length, mean_sum, std_dev_sum, n_events_sum, &n_events);
+		}
 		if (events && opt->skip_first_events > 0 && opt->skip_first_events < n_events) {
 			uint32_t skip_n = opt->skip_first_events;
 			n_events -= skip_n;
@@ -1518,7 +1530,7 @@ int ri_map_file_frag(const ri_idx_t *idx,
 	}
 	
 	pl.tbuf = (ri_tbuf_t**)calloc(pl.max_threads, sizeof(ri_tbuf_t*));
-	for (int i = 0; i < pl.max_threads; ++i) pl.tbuf[i] = ri_tbuf_init();
+	for (int i = 0; i < pl.max_threads; ++i) { pl.tbuf[i] = ri_tbuf_init(); pl.tbuf[i]->tid = i; }
 
 	ri_prefetch_t pf;
 	pl.pf_on = 0; pl.pf_stop = 0; pl.pf_done = 0;

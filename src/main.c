@@ -6,6 +6,7 @@
 #include "rawhash.h"
 #include "ketopt.h"
 #include "rextdata.h"
+#include "rplugin.h"
 #ifndef NGRPCRH
 #include "rlive.h"
 #endif
@@ -92,6 +93,8 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"max-seg-length",		ko_required_argument, 	376 },
 	{ (char*)"no-index-ext-data",	ko_no_argument,       	392 },
 	{ (char*)"events-pos-file",		ko_required_argument, 	393 },
+	{ (char*)"seg-plugin",			ko_required_argument, 	394 },
+	{ (char*)"seg-plugin-args",		ko_required_argument, 	395 },
 #ifndef NGRPCRH
 	{ (char*)"live",				ko_no_argument,       	377 },
 	{ (char*)"live-host",			ko_required_argument, 	378 },
@@ -353,7 +356,7 @@ int main(int argc, char *argv[])
   	ri_idxopt_t ipt;
 	int c, n_threads = 3, io_n_threads = 1;
 	// int n_parts;
-	char *fnw = 0, *fpore = 0, *fpeaks = 0, *fevents = 0, *fevents_pos = 0, *fmoves = 0, *s;
+	char *fnw = 0, *fpore = 0, *fpeaks = 0, *fevents = 0, *fevents_pos = 0, *fmoves = 0, *fseg_plugin = 0, *seg_plugin_args = 0, *s;
 	int load_ext_data_full = 0; // --no-index-ext-data: 1 = legacy full upfront load; 0 = indexed batch loading (default)
 	FILE *fp_help = stderr;
 	ri_idx_reader_t *idx_rdr;
@@ -527,6 +530,8 @@ int main(int argc, char *argv[])
 		else if (c == 375) opt.min_segment_length = (uint32_t)atoi(o.arg); // --min-seg-length
 		else if (c == 376) opt.max_segment_length = (uint32_t)atoi(o.arg); // --max-seg-length
 		else if (c == 392) load_ext_data_full = 1; // --no-index-ext-data: legacy full upfront load
+		else if (c == 394) fseg_plugin = o.arg; // --seg-plugin
+		else if (c == 395) seg_plugin_args = o.arg; // --seg-plugin-args
 #ifndef NGRPCRH
 		else if (c == 377) live_mode = 1; // --live
 		else if (c == 378) live_opt.host = o.arg; // --live-host
@@ -576,6 +581,10 @@ int main(int argc, char *argv[])
 
 	if ((fpeaks != 0) + (fevents != 0) + (fmoves != 0) > 1) {
 		fprintf(stderr, "[ERROR] --peaks-file, --events-file, and --moves-file are mutually exclusive. Specify only one.\n");
+		return 1;
+	}
+	if (fseg_plugin && (fpeaks || fevents || fmoves)) {
+		fprintf(stderr, "[ERROR] --seg-plugin cannot be combined with --peaks-file, --events-file, or --moves-file.\n");
 		return 1;
 	}
 
@@ -673,6 +682,8 @@ int main(int argc, char *argv[])
 		fprintf(fp_help, "                         load avoids the per-batch fseek overhead but requires the entire parsed\n");
 		fprintf(fp_help, "                         dataset to fit in RAM. Both paths produce identical mapping output.\n");
 		fprintf(fp_help, "    Note: --peaks-file, --events-file, and --moves-file are mutually exclusive.\n");
+		fprintf(fp_help, "    --seg-plugin FILE   compute the events of each chunk with the shared library FILE (see src/rplugin.h)\n");
+		fprintf(fp_help, "    --seg-plugin-args STR  argument string passed to the --seg-plugin library\n");
 
 		fprintf(fp_help, "\n  Sequence Until (real-time abundance estimation):\n");
 		fprintf(fp_help, "    --sequence-until       activate Sequence Until mode\n");
@@ -843,6 +854,11 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	if (fseg_plugin && (opt.seg_plugin = ri_seg_plugin_load(fseg_plugin, seg_plugin_args, n_threads)) == 0) {
+		ri_idx_reader_close(idx_rdr);
+		return 1;
+	}
+
 	while ((ri = ri_idx_reader_read(idx_rdr, &pore, n_threads, io_n_threads)) != 0) {
 		int ret;
 		if (ri_verbose >= 3)
@@ -901,6 +917,7 @@ int main(int argc, char *argv[])
 	/* Free the offset indexes (which keep file handles open) */
 	if(opt.ext_peaks_index) ri_destroy_ext_peaks_index(opt.ext_peaks_index);
 	if(opt.ext_events_index) ri_destroy_ext_events_index(opt.ext_events_index);
+	ri_seg_plugin_destroy((ri_seg_plugin_t*)opt.seg_plugin);
 
 	if (fflush(stdout) == EOF) {
 		perror("[ERROR] failed to write the results");

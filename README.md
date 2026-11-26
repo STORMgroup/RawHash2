@@ -377,6 +377,14 @@ rawhash2 --moves-file moves.tsv -p pore_model.txt -d ref.ind ref.fasta pod5_file
 
 The `--min-seg-length` and `--max-seg-length` parameters control the minimum and maximum allowed segment lengths (in samples), regardless of which segmentation method is used. The `--sig-diff INT` parameter performs homopolymer compression on quantized event values: consecutive events whose quantized bucket indices differ by at most INT are skipped. The default is `--sig-diff 0` (skip only exact same-bucket events). Pass `--sig-diff -1` to disable the filter entirely (auto-set to `-1` when `--moves-file` or `--peaks-file` is used). A similar homopolymer-compression strategy is used in Sigmap and Sigmoni.
 
+### Segmentation plugins
+
+`--seg-plugin lib.so` replaces the built-in event detector with a shared library that converts each signal chunk into normalized events (e.g., a neural network segmenter). The library exports the functions declared in [`src/rplugin.h`](src/rplugin.h): `rh_seg_init` is called once with the `--seg-plugin-args` string and the number of threads (e.g., to load model weights), `rh_seg_events` is called concurrently on each chunk with a thread index, and the optional `rh_seg_destroy` frees the plugin at exit. `--min-seg-length` and `--max-seg-length` do not apply to plugins.
+
+```bash
+rawhash2 --seg-plugin ./libmyseg.so --seg-plugin-args "model=model.onnx" -t 32 ref.ind pod5_files/ > mapping.paf
+```
+
 ## Sequence Until (Real-Time Abundance Estimation)
 
 Sequence Until provides real-time abundance estimation during sequencing. It periodically estimates the composition of the sequenced sample and can be used to determine when sufficient data has been collected.

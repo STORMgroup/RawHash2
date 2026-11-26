@@ -252,11 +252,11 @@ static void ri_live_send_decision(
 extern "C" {
 static void live_map_worker(void *data, long i, int tid)
 {
-	(void)tid;
 	live_kt_data_t *ctx = (live_kt_data_t *)data;
 	live_work_item_t *w = &ctx->items[i];
 	ri_channel_state_t *ch = w->ch;
 
+	ch->buf->tid = tid;
 	w->mapped = ri_map_one_chunk(
 		w->idx, w->opt,
 		w->chunk_sig, w->n_samples,

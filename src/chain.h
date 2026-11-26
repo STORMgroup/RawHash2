@@ -58,6 +58,7 @@ typedef struct ri_tbuf_s {
 	size_t pod5_i16_cap;
 	float *pod5_f32;
 	size_t pod5_f32_cap;
+	int tid;
 }ri_tbuf_t;
 
 /**
