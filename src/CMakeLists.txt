@@ -19,6 +19,7 @@ set(RAWHASH2_SOURCES
     dtw.c
     rextdata.c
     rplugin.c
+    rcrane.c
     rmap.c
     main.c
 )

@@ -385,6 +385,14 @@ The `--min-seg-length` and `--max-seg-length` parameters control the minimum and
 rawhash2 --seg-plugin ./libmyseg.so --seg-plugin-args "model=model.onnx" -t 32 ref.ind pod5_files/ > mapping.paf
 ```
 
+### CRANE event correction
+
+`--crane libcrane.so` corrects the events of each chunk with [CRANE](https://github.com/STORMgroup/CRANE)'s HMM right after they are segmented and normalized (built-in detector, `--seg-plugin`, `--peaks-file`, or `--moves-file`), before sketching. It requires `--crane-hmm FILE` (e.g., `CRANE/train/models/hmm_256.tsv`) and `--crane-params p_stay,p_skip,var_scale,blend`, and cannot be combined with `--events-file`. The library (`make -C CRANE/src libcrane.so`) is loaded and the HMM is precomputed once at startup, then shared read-only by all threads. CRANE's other parameters use its defaults (window 20, prune threshold 1e-6, stay threshold 0.5, noise and stay removal on). Correction can merge events, so a chunk may have fewer events afterwards.
+
+```bash
+rawhash2 -x r10 --crane ./libcrane.so --crane-hmm hmm_256.tsv --crane-params 0.075,0.02,4,0.5 -t 32 ref.ind pod5_files/ > mapping.paf
+```
+
 ## Sequence Until (Real-Time Abundance Estimation)
 
 Sequence Until provides real-time abundance estimation during sequencing. It periodically estimates the composition of the sequenced sample and can be used to determine when sufficient data has been collected.

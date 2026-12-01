@@ -170,6 +170,7 @@ typedef struct ri_mapopt_s{
 	void *ext_events_index;	// ri_ext_events_index_t* (offset index; NULL when using full-load path)
 	void *ext_events_pos;	// ri_ext_peaks_t*
 	void *seg_plugin;	// ri_seg_plugin_t* (NULL = internal event detection)
+	void *crane;		// ri_crane_t* (NULL = no CRANE correction); read-only, shared by all threads
 
 	//Debug output (NULL = disabled; set via --debug-read READID)
 	const char *debug_read;	// when non-NULL, print detailed diagnostics for this read

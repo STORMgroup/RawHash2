@@ -7,6 +7,7 @@
 #include "ketopt.h"
 #include "rextdata.h"
 #include "rplugin.h"
+#include "rcrane.h"
 #ifndef NGRPCRH
 #include "rlive.h"
 #endif
@@ -95,6 +96,9 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"events-pos-file",		ko_required_argument, 	393 },
 	{ (char*)"seg-plugin",			ko_required_argument, 	394 },
 	{ (char*)"seg-plugin-args",		ko_required_argument, 	395 },
+	{ (char*)"crane",				ko_required_argument, 	396 },
+	{ (char*)"crane-hmm",			ko_required_argument, 	397 },
+	{ (char*)"crane-params",		ko_required_argument, 	398 },
 #ifndef NGRPCRH
 	{ (char*)"live",				ko_no_argument,       	377 },
 	{ (char*)"live-host",			ko_required_argument, 	378 },
@@ -356,7 +360,7 @@ int main(int argc, char *argv[])
   	ri_idxopt_t ipt;
 	int c, n_threads = 3, io_n_threads = 1;
 	// int n_parts;
-	char *fnw = 0, *fpore = 0, *fpeaks = 0, *fevents = 0, *fevents_pos = 0, *fmoves = 0, *fseg_plugin = 0, *seg_plugin_args = 0, *s;
+	char *fnw = 0, *fpore = 0, *fpeaks = 0, *fevents = 0, *fevents_pos = 0, *fmoves = 0, *fseg_plugin = 0, *seg_plugin_args = 0, *fcrane = 0, *fcrane_hmm = 0, *crane_params = 0, *s;
 	int load_ext_data_full = 0; // --no-index-ext-data: 1 = legacy full upfront load; 0 = indexed batch loading (default)
 	FILE *fp_help = stderr;
 	ri_idx_reader_t *idx_rdr;
@@ -532,6 +536,9 @@ int main(int argc, char *argv[])
 		else if (c == 392) load_ext_data_full = 1; // --no-index-ext-data: legacy full upfront load
 		else if (c == 394) fseg_plugin = o.arg; // --seg-plugin
 		else if (c == 395) seg_plugin_args = o.arg; // --seg-plugin-args
+		else if (c == 396) fcrane = o.arg; // --crane
+		else if (c == 397) fcrane_hmm = o.arg; // --crane-hmm
+		else if (c == 398) crane_params = o.arg; // --crane-params
 #ifndef NGRPCRH
 		else if (c == 377) live_mode = 1; // --live
 		else if (c == 378) live_opt.host = o.arg; // --live-host
@@ -585,6 +592,14 @@ int main(int argc, char *argv[])
 	}
 	if (fseg_plugin && (fpeaks || fevents || fmoves)) {
 		fprintf(stderr, "[ERROR] --seg-plugin cannot be combined with --peaks-file, --events-file, or --moves-file.\n");
+		return 1;
+	}
+	if ((fcrane != 0) + (fcrane_hmm != 0) + (crane_params != 0) != 0 && !(fcrane && fcrane_hmm && crane_params)) {
+		fprintf(stderr, "[ERROR] --crane, --crane-hmm, and --crane-params must be given together.\n");
+		return 1;
+	}
+	if (fcrane && (fevents || fevents_pos)) {
+		fprintf(stderr, "[ERROR] --crane cannot be combined with --events-file or --events-pos-file.\n");
 		return 1;
 	}
 
@@ -684,6 +699,10 @@ int main(int argc, char *argv[])
 		fprintf(fp_help, "    Note: --peaks-file, --events-file, and --moves-file are mutually exclusive.\n");
 		fprintf(fp_help, "    --seg-plugin FILE   compute the events of each chunk with the shared library FILE (see src/rplugin.h)\n");
 		fprintf(fp_help, "    --seg-plugin-args STR  argument string passed to the --seg-plugin library\n");
+		fprintf(fp_help, "    --crane FILE        correct the normalized events of each chunk with CRANE's libcrane.so FILE\n");
+		fprintf(fp_help, "                        (requires --crane-hmm and --crane-params; not with --events-file)\n");
+		fprintf(fp_help, "    --crane-hmm FILE    CRANE HMM model file (e.g., CRANE/train/models/hmm_256.tsv)\n");
+		fprintf(fp_help, "    --crane-params STR  CRANE parameters p_stay,p_skip,var_scale,blend (e.g., 0.075,0.02,4,0.5)\n");
 
 		fprintf(fp_help, "\n  Sequence Until (real-time abundance estimation):\n");
 		fprintf(fp_help, "    --sequence-until       activate Sequence Until mode\n");
@@ -858,6 +877,11 @@ int main(int argc, char *argv[])
 		ri_idx_reader_close(idx_rdr);
 		return 1;
 	}
+	if (fcrane && (opt.crane = ri_crane_load(fcrane, fcrane_hmm, crane_params)) == 0) {
+		ri_seg_plugin_destroy((ri_seg_plugin_t*)opt.seg_plugin);
+		ri_idx_reader_close(idx_rdr);
+		return 1;
+	}
 
 	while ((ri = ri_idx_reader_read(idx_rdr, &pore, n_threads, io_n_threads)) != 0) {
 		int ret;
@@ -918,6 +942,7 @@ int main(int argc, char *argv[])
 	if(opt.ext_peaks_index) ri_destroy_ext_peaks_index(opt.ext_peaks_index);
 	if(opt.ext_events_index) ri_destroy_ext_events_index(opt.ext_events_index);
 	ri_seg_plugin_destroy((ri_seg_plugin_t*)opt.seg_plugin);
+	ri_crane_destroy((ri_crane_t*)opt.crane);
 
 	if (fflush(stdout) == EOF) {
 		perror("[ERROR] failed to write the results");

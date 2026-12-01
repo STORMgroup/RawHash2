@@ -12,6 +12,7 @@
 #include "khash.h"
 #include "rextdata.h"
 #include "rplugin.h"
+#include "rcrane.h"
 
 #include <math.h>
 #include <float.h>  // for FLT_MAX
@@ -373,6 +374,18 @@ void ri_map_frag(const ri_idx_t *ri,
 			n_events -= skip_n;
 			memmove(events, events + skip_n, n_events * sizeof(float));
 		}
+	}
+
+	/* --crane: correct the segmented, normalized events of this chunk in place (never lengthens them).
+	 * Runs before the min_events check, DTW event storage, and sketching, so all of them use the
+	 * corrected events. --events-file input is rejected with --crane in main(). */
+	if (opt->crane && events && n_events > 0) {
+		int64_t n = ri_crane_correct((const ri_crane_t*)opt->crane, events, n_events);
+		if (n < 0) {
+			fprintf(stderr, "[ERROR] CRANE correction failed on read %s\n", qname);
+			exit(EXIT_FAILURE);
+		}
+		n_events = (uint32_t)n;
 	}
 
 	#ifdef PROFILERH
