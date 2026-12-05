@@ -873,18 +873,27 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	double t_plugin_load = 0.0, t_crane_load = 0.0, t_index_load = 0.0, t_setup;
+	t_setup = ri_realtime();
 	if (fseg_plugin && (opt.seg_plugin = ri_seg_plugin_load(fseg_plugin, seg_plugin_args, n_threads)) == 0) {
 		ri_idx_reader_close(idx_rdr);
 		return 1;
 	}
+	t_plugin_load = ri_realtime() - t_setup;
+	t_setup = ri_realtime();
 	if (fcrane && (opt.crane = ri_crane_load(fcrane, fcrane_hmm, crane_params)) == 0) {
 		ri_seg_plugin_destroy((ri_seg_plugin_t*)opt.seg_plugin);
 		ri_idx_reader_close(idx_rdr);
 		return 1;
 	}
+	t_crane_load = ri_realtime() - t_setup;
 
-	while ((ri = ri_idx_reader_read(idx_rdr, &pore, n_threads, io_n_threads)) != 0) {
+	while (1) {
 		int ret;
+		t_setup = ri_realtime();
+		ri = ri_idx_reader_read(idx_rdr, &pore, n_threads, io_n_threads);
+		t_index_load += ri_realtime() - t_setup;
+		if (ri == 0) break;
 		if (ri_verbose >= 3)
 			fprintf(stderr, "[M::%s::%.3f*%.2f] loaded/built the index for %d target sequence(s)\n",
 					__func__, ri_realtime() - ri_realtime0, ri_cputime() / (ri_realtime() - ri_realtime0), ri->n_seq);
@@ -953,7 +962,20 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "[M::%s] Version: %s\n", __func__, RH_VERSION);
 		// fprintf(stderr, "[M::%s] CMD:", __func__);
 		// for (i = 0; i < argc; ++i) fprintf(stderr, " %s", argv[i]);
-		fprintf(stderr, "\n[M::%s] Real time: %.3f sec; CPU: %.3f sec; Peak RSS: %.3f GB\n", __func__, ri_realtime() - ri_realtime0, ri_cputime(), ri_peakrss() / 1024.0 / 1024.0 / 1024.0);
+		fprintf(stderr, "\n[M::%s] Setup: index load %.3f sec; segmentation plugin load %.3f sec; CRANE load %.3f sec\n",
+				__func__, t_index_load, t_plugin_load, t_crane_load);
+		if (ri_tm_n_reads > 0) {
+			double other = ri_tm_map - ri_tm_seg - ri_tm_crane, pct = ri_tm_map > 0 ? 100.0 / ri_tm_map : 0.0,
+			       per = 1000.0 / ri_tm_n_reads, perc = ri_tm_n_chunks > 0 ? 1000.0 / ri_tm_n_chunks : 0.0;
+			fprintf(stderr, "[M::%s] Mapping time over %llu reads, %llu chunks (per-read times summed over reads and threads; PAF tags mt:f:, st:f:, ct:f:, ci:i:):\n",
+					__func__, (unsigned long long)ri_tm_n_reads, (unsigned long long)ri_tm_n_chunks);
+			fprintf(stderr, "[M::%s]   Segmentation (signal -> events): %10.3f sec (%5.1f%%); %.3f ms/read; %.4f ms/chunk\n", __func__, ri_tm_seg, ri_tm_seg * pct, ri_tm_seg * per, ri_tm_seg * perc);
+			fprintf(stderr, "[M::%s]   CRANE correction:                %10.3f sec (%5.1f%%); %.3f ms/read; %.4f ms/chunk\n", __func__, ri_tm_crane, ri_tm_crane * pct, ri_tm_crane * per, ri_tm_crane * perc);
+			fprintf(stderr, "[M::%s]   Other RawHash2 mapping:          %10.3f sec (%5.1f%%); %.3f ms/read; %.4f ms/chunk\n", __func__, other, other * pct, other * per, other * perc);
+			fprintf(stderr, "[M::%s]   Total:                           %10.3f sec; %.3f ms/read; %.4f ms/chunk\n", __func__, ri_tm_map, ri_tm_map * per, ri_tm_map * perc);
+			fprintf(stderr, "[M::%s] Signal file reading: %.3f sec (overlaps with mapping)\n", __func__, ri_tm_fileread);
+		}
+		fprintf(stderr, "[M::%s] Real time: %.3f sec; CPU: %.3f sec; Peak RSS: %.3f GB\n", __func__, ri_realtime() - ri_realtime0, ri_cputime(), ri_peakrss() / 1024.0 / 1024.0 / 1024.0);
 	}
 	return 0;
 }

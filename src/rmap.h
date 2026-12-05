@@ -44,6 +44,12 @@ typedef struct ri_reg1_s{
 	int n_cregs;
 	uint32_t ext_s_qs, ext_s_qe;
 	int ext_chunked;
+
+	/* Per-read timing (seconds, wall clock of the mapping thread). t_seg: signal -> normalized
+	 * events (built-in segmenter, --seg-plugin, or --peaks/--moves/--events input); t_crane:
+	 * --crane correction; t_map: whole per-read mapping time (the mt:f: tag). */
+	double t_seg, t_crane, t_map;
+	uint32_t n_chunks; /* chunks processed (the ci:i: tag) */
 } ri_reg1_t;
 
 typedef struct pipeline_ms{
@@ -120,6 +126,11 @@ int ri_map_file(const ri_idx_t *idx, const char *fn, const ri_mapopt_t *opt, int
  * @return			returns 0 if mapping is completed with no issues. -1, otherwise.
  */
 int ri_map_file_frag(const ri_idx_t *idx, int n_segs, const char **fn, const ri_mapopt_t *opt, int n_threads, int io_n_threads);
+
+/* Timing totals over all reads written by ri_map_file_frag (seconds; per-read times summed over
+ * reads and threads), and the time spent reading signal files. Printed by main() at exit. */
+extern double ri_tm_seg, ri_tm_crane, ri_tm_map, ri_tm_fileread;
+extern uint64_t ri_tm_n_reads, ri_tm_n_chunks;
 
 /**
  * Incremental chunk-processing API.
