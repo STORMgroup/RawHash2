@@ -43,7 +43,7 @@ RawHash2 supports **POD5** (recommended, ONT default), **FAST5**, **SLOW5**, and
   4. **Speed-invariant coordinates & runner-up ratio decision rule:** handles both 4 kHz and 5 kHz R10.4 / R10.4.1 chemistries without per-run sampling-rate tuning (at 4 kHz, a 4,000-sample chunk spans 1.0 s instead of 0.8 s), and uses the best-vs-runner-up chain score ratio (`--runner-up-ratio`) for adaptive termination.
 * **Unified presets & tiered CLI help:** `-x r10` (default, genomes `< 500 Mb`) and `-x r10large` (genomes `>= 500 Mb`, e.g., mouse/human) share identical query parameters and differ only in `(e, w)`. Legacy R9.4 and R10 t-test presets are clearly separated under `--help-legacy`.
 * **POD5 v0.3.49:** upgraded POD5 integration (shared `libpod5_format.so` default on Linux with relocatable `$ORIGIN/../lib` RPATH packaging; `POD5_STATIC=1` / `-DPOD5_STATIC=ON` optional).
-* **v2.2 foundation included:** CMake + standalone GNU Make builds, pure C99 core, external segmentation (`--peaks-file`, `--events-file`, `--events-pos-file`, `--moves-file`) with offset-indexed batch loading and arbitrary line length, RawAlign DTW CIGAR output, multithreaded SLOW5 I/O, beta MinKNOW gRPC streaming (`--live`), and Rawsamble (*Bioinformatics*, 2026).
+* **v2.2.1 foundation included:** CMake + standalone GNU Make builds, pure C99 core, external segmentation (`--peaks-file`, `--events-file`, `--events-pos-file`, `--moves-file`) with offset-indexed batch loading and arbitrary line length, RawAlign DTW CIGAR output, multithreaded SLOW5 I/O, beta MinKNOW gRPC streaming (`--live`), and Rawsamble (*Bioinformatics*, 2026).
 
 # Installation
 
@@ -282,7 +282,7 @@ R10.x overlap presets: `r10ava`, `r10ava-sensitive`, `r10ava-viral`, `r10ava-lar
 
 * **macOS Gatekeeper on downloaded release binaries:** If macOS blocks a browser-downloaded release tarball, clear the quarantine attribute once:
   ```bash
-  xattr -dr com.apple.quarantine RawHash2-2.2-macOS-arm64/
+  xattr -dr com.apple.quarantine RawHash2-2.2.1-macOS-arm64/
   ```
 * **FAST5 VBZ compression (when HDF5 is enabled):** Install `ont_vbz_hdf_plugin` (`conda install ont_vbz_hdf_plugin`) or set `export HDF5_PLUGIN_PATH=/path/to/hdf5/plugins/lib`.
 * **Preset matching:** Indexing and mapping should use the same preset family (`-x r10` or `-x r10large`).

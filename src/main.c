@@ -492,7 +492,8 @@ int main(int argc, char *argv[])
 		} else if (c == 374) { // --moves-file: auto-set defaults (user can override in second pass)
 			opt.skip_first_events = 1;
 			ipt.diff = -1; // disable sig-diff filtering: move tables give best accuracy without it
-		} else if (c == 372) { // --peaks-file: auto-set defaults (user can override in second pass)
+		} else if (c == 372) { // --peaks-file: auto-set defaults (user can override in third pass)
+			if (opt.norm_mode == 0) opt.skip_first_events = 1; // legacy plain norm: trim leading stall (robust norm trims [first_peak, last_peak] directly)
 			ipt.diff = -1; // disable sig-diff filtering: peaks give 1:1 event-to-base
 		}
 	}
