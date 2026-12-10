@@ -9,11 +9,11 @@
 > Active development and all new releases (**v2.2+**) now continue here in [**STORMgroup/RawHash2**](https://github.com/STORMgroup/RawHash2).
 
 <p align="center" width="100%">
-    <img width="65%" src="./gitfigures/rawhash-preview.png">
-</p>
-
-<p align="center" width="100%">
-    <img width="75%" src="./gitfigures/rawsamble.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./gitfigures/rawhash2-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="./gitfigures/rawhash2-logo.png">
+    <img width="72%" alt="RawHash2 with Rawsamble" src="./gitfigures/rawhash2-logo.png">
+  </picture>
 </p>
 
 # RawHash2 Overview
