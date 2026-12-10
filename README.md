@@ -1,3 +1,13 @@
+<!-- Repository continuity notice -->
+> [!NOTE]
+> **Active Development & Earlier Versions**
+>
+> RawHash was originally developed at [**CMU-SAFARI/RawHash**](https://github.com/CMU-SAFARI/RawHash) (v1.0 – v2.1):
+>
+> [![CMU-SAFARI/RawHash Stars](https://img.shields.io/github/stars/CMU-SAFARI/RawHash?style=social)](https://github.com/CMU-SAFARI/RawHash) [![CMU-SAFARI/RawHash Forks](https://img.shields.io/github/forks/CMU-SAFARI/RawHash?style=social)](https://github.com/CMU-SAFARI/RawHash/network/members) [![Earlier Releases](https://img.shields.io/github/v/release/CMU-SAFARI/RawHash?label=earlier%20releases&color=blue)](https://github.com/CMU-SAFARI/RawHash/releases)
+>
+> Active development and all new releases (**v2.2+**) now continue here in [**STORMgroup/RawHash2**](https://github.com/STORMgroup/RawHash2).
+
 <p align="center" width="100%">
     <img width="65%" src="./gitfigures/rawhash-preview.png">
 </p>
