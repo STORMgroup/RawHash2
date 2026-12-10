@@ -137,23 +137,42 @@ void load_pore(const char* fpore, const short k, const short lev_col, ri_pore_t*
 		return;
 	}
 
-	pore->pore_vals = (float*)malloc(sizeof(float) * (1U<<(2*k)));
+	if (k <= 0 || k > 15) {
+		fprintf(stderr, "Error: invalid pore k-mer size k=%d (must be in 1..15)\n", k);
+		fclose(fp);
+		return;
+	}
+	uint32_t expected = 1U << (2 * k);
+	pore->pore_vals = (float*)malloc(sizeof(float) * expected);
+	if (!pore->pore_vals) {
+		fprintf(stderr, "Error: failed to allocate %u pore model entries\n", expected);
+		fclose(fp);
+		return;
+	}
 	char line[1024];
 	char* token;
-	int i = 0;
-    double mean = 0, std_dev = 0, sum = 0, sum2 = 0, curval = 0;
+	uint32_t i = 0;
+	double mean = 0, std_dev = 0, sum = 0, sum2 = 0;
 
 	while(fgets(line, sizeof(line), fp) != NULL){
+		if (line[0] == '\n' || line[0] == '\r' || line[0] == '\0') continue;
 		if(!strncmp(line, "kmer", 4)) continue;
-    	char* rest = line;
-    	int j = 0;
+		if (i >= expected) {
+			fprintf(stderr, "Error: pore model '%s' has more than %u entries expected for k=%d (check -k or preset)\n", fpore, expected, k);
+			free(pore->pore_vals); pore->pore_vals = NULL;
+			fclose(fp);
+			return;
+		}
+		char* rest = line;
+		int j = 0, found = 0;
 		while((token = strsep(&rest, "\t")) != NULL){
 			if(j++ == lev_col){
 				float value;
 				if (sscanf(token, "%f", &value) == 1) {
 					pore->pore_vals[i] = value;
-                    sum += value;
-		            sum2 += value*value;
+					sum += value;
+					sum2 += (double)value * (double)value;
+					found = 1;
 				} else {
 					fprintf(stderr, "Error: cannot convert '%s' to float\n", token);
 					free(pore->pore_vals); pore->pore_vals = NULL;
@@ -163,16 +182,29 @@ void load_pore(const char* fpore, const short k, const short lev_col, ri_pore_t*
 				break;
 			}
 		}
+		if (!found) {
+			fprintf(stderr, "Error: column %d not found at entry %u in pore model '%s'\n", lev_col, i, fpore);
+			free(pore->pore_vals); pore->pore_vals = NULL;
+			fclose(fp);
+			return;
+		}
 		i++;
 	}
 	fclose(fp);
 
-    mean = sum/i;
-	std_dev = sqrt(sum2/i - (mean)*(mean));
+	if (i != expected) {
+		fprintf(stderr, "Error: pore model '%s' has %u entries, expected %u for k=%d (check -k or preset)\n", fpore, i, expected, k);
+		free(pore->pore_vals); pore->pore_vals = NULL;
+		return;
+	}
 
-    for(int j = 0; j < i; ++j) pore->pore_vals[j] = (pore->pore_vals[j]-mean)/std_dev;
+	mean = sum / i;
+	double var = sum2 / i - mean * mean;
+	std_dev = var > 0.0 ? sqrt(var) : 1.0;
 
-    pore->n_pore_vals = 1U<<(2*k);
+	for(uint32_t j = 0; j < i; ++j) pore->pore_vals[j] = (pore->pore_vals[j] - mean) / std_dev;
+
+	pore->n_pore_vals = expected;
     pore->k = k;
     pore->pore_inds = create_sorted_pairs(pore);
 }

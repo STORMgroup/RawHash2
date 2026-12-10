@@ -190,6 +190,10 @@ void align_chain(mm_reg1_t *chain, mm128_t* anchors, const ri_idx_t *ri, const f
 		out_result->alignment_length = 0;
 		out_result->cost = 0.0f;
 	}
+	if (!read_events || !ref) {
+		chain->alignment_score = 0.0f;
+		return;
+	}
 
 	/* When cigar traceback is requested, always use global full DTW on the
 	   chain's coordinate range regardless of the configured mode.  The
@@ -1179,6 +1183,7 @@ ri_sig_t** ri_sig_read_frag(pipeline_mt *pl,
 		//Reading data in bulk if the buffer is emptied
 		while(pl->fp && pl->fp->cur_read == pl->fp->num_read){
 			ri_sig_close(pl->fp);
+			pl->fp = NULL;
 			if(pl->cur_f < pl->n_f){
 				if((pl->fp = open_sig(pl->f[pl->cur_f++], pl->io_n_threads)) == 0) break;
 			}else if(pl->cur_fp < pl->n_fp){
@@ -1192,9 +1197,9 @@ ri_sig_t** ri_sig_read_frag(pipeline_mt *pl,
 				ri_char_v fnames = {0,0,0};
 				rh_kv_resize(char*, 0, fnames, 256);
 				find_sfiles(pl->fn[pl->cur_fp++], &fnames);
-				pl->f =  fnames.a;
-				if(!fnames.n || ((pl->fp = open_sig(pl->f[pl->cur_f++], pl->io_n_threads)) == 0)) break;
+				pl->f = fnames.a;
 				pl->n_f = fnames.n;
+				if(!fnames.n || ((pl->fp = open_sig(pl->f[pl->cur_f++], pl->io_n_threads)) == 0)) break;
 				// ++n_read;
 			}else {pl->fp = 0; break;}
 		}
@@ -1338,7 +1343,7 @@ static void *map_worker_pipeline(void *shared,
 												(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].l_sig:ri->seq[reg0->maps[m].ref_id].len,
 												reg0->maps[m].fragment_start_position,
 												reg0->maps[m].fragment_start_position + reg0->maps[m].fragment_length, 
-												reg0->maps[m].read_end_position-reg0->maps[m].read_start_position-1, 
+												(reg0->maps[m].read_end_position > reg0->maps[m].read_start_position) ? (reg0->maps[m].read_end_position - reg0->maps[m].read_start_position - 1) : 0, 
 												reg0->maps[m].fragment_length,
 												reg0->maps[m].mapq,
 												reg0->maps[m].tags);
@@ -1413,8 +1418,12 @@ int ri_map_file_frag(const ri_idx_t *idx,
 	pl.n_threads = (n_threads - pl.io_n_threads > 1)?(n_threads - pl.io_n_threads):1;
 	pl.mini_batch_size = opt->mini_batch_size;
 	pl_threads = (pl.n_threads > 1)?2:1;
-	if(!fnames.n || ((pl.fp = open_sig(pl.f[0], pl.io_n_threads)) == 0)){rh_kv_destroy(fnames); return -1;}
-	if (pl.fp == 0){rh_kv_destroy(fnames); return -1;}
+	if(!fnames.n || ((pl.fp = open_sig(pl.f[0], pl.io_n_threads)) == 0)){
+		for(size_t i = 0; i < fnames.n; ++i)
+			if(fnames.a[i]) free(fnames.a[i]);
+		rh_kv_destroy(fnames);
+		return -1;
+	}
 	pl.fn = fn;
 	pl.n_f = fnames.n;
 	pl.cur_fp = 1;
@@ -1452,7 +1461,16 @@ int ri_map_file_frag(const ri_idx_t *idx,
 	fprintf(stderr, "\n[M::%s] File read: %.6f sec; Signal-to-event: %.6f sec; Sketching: %.6f sec; Seeding: %.6f sec (of which sorting: %6f sec); Chaining: %.6f sec (of which sorting: %6f sec); Mapping: %.6f sec; Mapping (multi-threaded): %.6f sec\n", __func__, ri_filereadtime, ri_signaltime, ri_sketchtime, ri_seedtime, ri_seedsorttime, ri_chaintime, ri_chainsorttime, ri_maptime, ri_maptime_multithread);
 	#endif
 
-	rh_kv_destroy(fnames);
+	if (pl.fp) {
+		ri_sig_close(pl.fp);
+		pl.fp = NULL;
+	}
+	if (pl.f) {
+		for (int i = 0; i < pl.n_f; ++i)
+			if (pl.f[i]) free(pl.f[i]);
+		free(pl.f);
+		pl.f = NULL;
+	}
 
 	return 0;
 }

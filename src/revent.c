@@ -252,13 +252,16 @@ float* normalize_signal(void *km,
 	(*std_dev_sum) = sum2;
 
 	mean = sum/(*n_events_sum);
-	std_dev = sqrt(sum2/(*n_events_sum) - (mean)*(mean));
+	double var = sum2/(*n_events_sum) - mean * mean;
+	std_dev = var > 0.0 ? sqrt(var) : 0.0;
 
 	float norm_val = 0;
 	int k = 0;
-	for(uint32_t i = 0; i < s_len; ++i){
-		norm_val = (sig[i]-mean)/std_dev;
-		if(norm_val < 3 && norm_val > -3) events[k++] = norm_val;
+	if (std_dev > 0.0) {
+		for(uint32_t i = 0; i < s_len; ++i){
+			norm_val = (sig[i]-mean)/std_dev;
+			if(norm_val < 3 && norm_val > -3) events[k++] = norm_val;
+		}
 	}
 
 	(*n_sig) = k;
@@ -290,7 +293,12 @@ float* detect_events(void *km,
 	float* norm_signals = normalize_signal(km, sig, s_len, mean_sum, std_dev_sum, n_events_sum, &n_signals);
 
 	//output the signal
-	if(n_signals == 0) return 0;
+	if(n_signals == 0) {
+		ri_kfree(km, prefix_sum);
+		ri_kfree(km, prefix_sum_square);
+		ri_kfree(km, norm_signals);
+		return 0;
+	}
 	comp_prefix_prefixsq(norm_signals, n_signals, prefix_sum, prefix_sum_square);
 	
 	float* tstat1 = comp_tstat(km, prefix_sum, prefix_sum_square, n_signals, window_length1);
@@ -394,10 +402,18 @@ float* detect_events_with_ext_peaks(void *km,
 
 	uint32_t n_signals = 0;
 	float* norm_signals = normalize_signal(km, sig, s_len, mean_sum, std_dev_sum, n_events_sum, &n_signals);
-	if (n_signals == 0) return 0;
+	if (n_signals == 0) {
+		ri_kfree(km, norm_signals);
+		return 0;
+	}
 
 	double mean = (*mean_sum) / (*n_events_sum);
-	double std_dev = sqrt((*std_dev_sum) / (*n_events_sum) - mean * mean);
+	double var = (*std_dev_sum) / (*n_events_sum) - mean * mean;
+	double std_dev = var > 0.0 ? sqrt(var) : 0.0;
+	if (std_dev <= 0.0) {
+		ri_kfree(km, norm_signals);
+		return 0;
+	}
 
 	uint32_t *raw_to_norm = (uint32_t*)ri_kmalloc(km, s_len * sizeof(uint32_t));
 	uint32_t k = 0;
