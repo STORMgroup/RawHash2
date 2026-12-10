@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(rawhash2
-    VERSION 2.2
+    VERSION 2.2.1
     LANGUAGES C CXX
     DESCRIPTION "Real-time, ultrafast, and lightweight raw nanopore signal mapping"
 )
@@ -27,7 +27,7 @@ option(ENABLE_GRPC      "Enable MinKNOW gRPC live streaming support" OFF)
 # --- Version parameters for dependencies ---
 # These can be overridden at configure time:
 #   cmake -DPOD5_VERSION=0.3.11 ..
-set(POD5_VERSION "0.3.36" CACHE STRING "POD5 library version to download")
+set(POD5_VERSION "0.3.49" CACHE STRING "POD5 library version to download")
 
 # --- Compiler and platform settings ---
 include(cmake/CompilerSettings.cmake)

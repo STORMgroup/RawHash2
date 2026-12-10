@@ -77,7 +77,7 @@ git clone --recursive https://github.com/skovaka/UNCALLED.git uncalled && cd unc
 wget https://github.com/lh3/minimap2/releases/download/v2.24/minimap2-2.24.tar.bz2; tar -xf minimap2-2.24.tar.bz2; rm minimap2-2.24.tar.bz2; mv minimap2-2.24 minimap2; cd minimap2 && make && cp minimap2 ../bin/ && cd ..
 
 #For Rawsamble only: Downloading and compiling miniasm v0.3-r179
-wget https://github.com/lh3/miniasm/archive/refs/tags/v0.3.tar.gz; tar -xzf v0.3.tar.gz; rm tar -xzf v0.3.tar.gz; cd miniasm-0.3 && make && cp miniasm ../bin/ && cd ..
+wget https://github.com/lh3/miniasm/archive/refs/tags/v0.3.tar.gz; tar -xzf v0.3.tar.gz; rm v0.3.tar.gz; cd miniasm-0.3 && make && cp miniasm ../bin/ && cd ..
 
 #Step 2 Adding binaries to PATH
 #If you are skipping Step 0 and Step 1, uncomment the following line and execute:

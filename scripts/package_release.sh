@@ -115,8 +115,21 @@ if [ "$SKIP_BINARY" != "1" ]; then
     PKG_NAME="RawHash2-${VERSION}-${PLATFORM_OS}-${ARCH_NAME}"
     PKG_DIR="$BIN_STAGE/$PKG_NAME"
     mkdir -p "$PKG_DIR/bin" "$PKG_DIR/extern"
-    cp "$BIN_PATH" "$PKG_DIR/bin/rawhash2"
+    if [ "$BUILD_SYSTEM" = "cmake" ]; then
+        cmake --install "$BUILD_DIR" --prefix "$PKG_DIR"
+    else
+        cp "$BIN_PATH" "$PKG_DIR/bin/rawhash2"
+    fi
     chmod +x "$PKG_DIR/bin/rawhash2"
+    # Bundle libpod5_format.so into lib/ if dynamically linked on Linux (POD5 0.3.49+)
+    if command -v ldd >/dev/null 2>&1; then
+        POD5_SO="$(ldd "$BIN_PATH" | awk '/libpod5_format\.so/ {print $3}' || true)"
+        if [ -n "$POD5_SO" ] && [ -f "$POD5_SO" ]; then
+            mkdir -p "$PKG_DIR/lib"
+            cp -L "$POD5_SO" "$PKG_DIR/lib/"
+            echo "Bundled shared library: $PKG_DIR/lib/$(basename "$POD5_SO")"
+        fi
+    fi
     cp "$ROOT_DIR/README.md" "$ROOT_DIR/LICENSE" "$PKG_DIR/"
 
     # Bundle pore models cleanly (no .git metadata)

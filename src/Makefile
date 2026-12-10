@@ -149,9 +149,9 @@ ALL_FLAGS = $(LANG_STD) -Wall $(COMPAT_WARN) $(OPT_FLAGS) $(ARCH_FLAGS) \
             $(BASE_DEFS) $(ARCH_DEFS) -pthread
 
 # =====================================================================
-# POD5 configuration (v0.3.36)
+# POD5 configuration (v0.3.49)
 # =====================================================================
-POD5_VERSION = 0.3.36
+POD5_VERSION = 0.3.49
 POD5_REPO    = https://github.com/nanoporetech/pod5-file-format
 
 ifneq ($(NOPOD5),1)
@@ -162,7 +162,7 @@ ifneq ($(NOPOD5),1)
         else
             POD5_ARCHIVE = lib_pod5-$(POD5_VERSION)-linux-x64.tar.gz
         endif
-        POD5_LIB_SUBDIR      = lib64
+        POD5_LIB_SUBDIR      = lib
         POD5_EXTRA_LIBS_FILE = libjemalloc_pic.a
     else ifeq ($(SYSTEM_NAME),Darwin)
         ifneq ($(filter arm64 ARM64 aarch64,$(SYSTEM_PROCESSOR)),)
@@ -184,10 +184,29 @@ ifneq ($(NOPOD5),1)
     POD5_INCLUDE_DIR ?= $(POD5_DIR)/include
     POD5_LIB_DIR     ?= $(POD5_DIR)/$(POD5_LIB_SUBDIR)
 
-    POD5_LIBRARIES = $(POD5_LIB_DIR)/libpod5_format.a \
-                     $(POD5_LIB_DIR)/libarrow.a
-    ifneq ($(POD5_EXTRA_LIBS_FILE),)
-        POD5_LIBRARIES += $(POD5_LIB_DIR)/$(POD5_EXTRA_LIBS_FILE)
+    # On Linux, POD5 0.3.49's static archives are compiled with GCC 14 and
+    # require GCC 14+ libstdc++, whereas libpod5_format.so bundles Arrow,
+    # jemalloc, zstd, and GCC 14 non-shared symbols (requires only GLIBCXX_3.4.22 / GLIBC_2.28).
+    # Default to shared libpod5_format.so on Linux; pass POD5_STATIC=1 for static linking (GCC 14+).
+    ifeq ($(SYSTEM_NAME),Linux)
+        ifeq ($(POD5_STATIC),1)
+            POD5_LIBRARIES = $(POD5_LIB_DIR)/libpod5_format.a \
+                             $(POD5_LIB_DIR)/libarrow.a
+            ifneq ($(POD5_EXTRA_LIBS_FILE),)
+                POD5_LIBRARIES += $(POD5_LIB_DIR)/$(POD5_EXTRA_LIBS_FILE)
+            endif
+        else
+            POD5_LIBRARIES = -L$(POD5_LIB_DIR) -lpod5_format \
+                             -Wl,-rpath,'$$ORIGIN/../lib' \
+                             -Wl,-rpath,'$$ORIGIN/../extern/pod5-$(POD5_VERSION)-$(SYSTEM_NAME)/$(POD5_LIB_SUBDIR)' \
+                             -Wl,-rpath,$(POD5_LIB_DIR)
+        endif
+    else
+        POD5_LIBRARIES = $(POD5_LIB_DIR)/libpod5_format.a \
+                         $(POD5_LIB_DIR)/libarrow.a
+        ifneq ($(POD5_EXTRA_LIBS_FILE),)
+            POD5_LIBRARIES += $(POD5_LIB_DIR)/$(POD5_EXTRA_LIBS_FILE)
+        endif
     endif
 
     INCLUDES += -I$(POD5_INCLUDE_DIR)
@@ -259,12 +278,12 @@ endif
 
 # =====================================================================
 # C++ runtime libraries (must come LAST for correct link ordering)
-# POD5 v0.3.36 static archives (libarrow.a, libpod5_format.a) reference
+# POD5 v0.3.49 static archives (libarrow.a, libpod5_format.a) reference
 # C++ stdlib symbols that must be resolved after those archives.
 # =====================================================================
 ifeq ($(NEED_CXX),1)
     ifeq ($(SYSTEM_NAME),Linux)
-        # POD5 v0.3.36 uses std::filesystem; -lstdc++fs provides these
+        # POD5 v0.3.49 uses std::filesystem; -lstdc++fs provides these
         # symbols on GCC < 9 and is a harmless stub on GCC 9+.
         LIBS += -lstdc++fs -lstdc++
     endif
@@ -354,7 +373,7 @@ $(PROG): $(OBJS)
 # Compile: all .c files use the same compiler (CC or CXX)
 # =====================================================================
 %.o: %.c
-	$(COMPILER) -c $(LANG_MODE) $(ALL_FLAGS) $(INCLUDES) $< -o $@
+	$(COMPILER) -c $(LANG_MODE) $(ALL_FLAGS) $(INCLUDES) -MMD -MP $< -o $@
 
 # =====================================================================
 # External dependency: zstd
@@ -418,7 +437,7 @@ check_pod5:
 ifneq ($(NOPOD5),1)
 	@[ -f "$(POD5_INCLUDE_DIR)/pod5_format/c_api.h" ] || \
 		{ echo "ERROR: POD5 headers not found at $(POD5_INCLUDE_DIR)" >&2; exit 1; }
-	@[ -f "$(POD5_LIB_DIR)/libpod5_format.a" ] || \
+	@[ -f "$(POD5_LIB_DIR)/libpod5_format.so" ] || [ -f "$(POD5_LIB_DIR)/libpod5_format.a" ] || \
 		{ echo "ERROR: POD5 library not found at $(POD5_LIB_DIR)" >&2; exit 1; }
 endif
 
@@ -443,7 +462,7 @@ endif
 # Clean
 # =====================================================================
 clean:
-	rm -f *.o $(PROG) *~
+	rm -f *.o *.d $(PROG) *~
 
 # =====================================================================
 # Help
@@ -462,15 +481,6 @@ help:
 	@echo "  make subset   Skip recompiling external dependencies"
 
 # =====================================================================
-# Header dependency rules
+# Automatic header dependency tracking (generated via -MMD -MP)
 # =====================================================================
-rsketch.o: rutils.h rh_kvec.h
-lchain.o: kalloc.h rutils.h rseed.h rsketch.h chain.h krmq.h
-hit.o: chain.h kalloc.h khash.h rmap.h
-rsig.o: rsig.h rh_kvec.h
-rseed.o: rsketch.h kalloc.h rutils.h rindex.h
-rmap.o: rmap.h rindex.h rsig.h kthread.h rh_kvec.h rutils.h rsketch.h revent.h sequence_until.h dtw.h chain.h khash.h
-revent.o: roptions.h kalloc.h
-rindex.o: rindex.h roptions.h rutils.h rsketch.h rsig.h bseq.h khash.h rh_kvec.h kthread.h revent.h
-main.o: rawhash.h ketopt.h rutils.h
-dtw.o: dtw.h rutils.h
+-include $(OBJS:.o=.d)

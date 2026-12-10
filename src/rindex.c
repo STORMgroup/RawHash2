@@ -34,6 +34,7 @@ typedef struct {
 	uint64_t batch_size, sum_len;
 	mm_bseq_file_t* fp;
 	ri_idx_t* ri;
+	int n_threads;
 
 	int n_f, cur_f; //number of files, index of the current file (in sf)
 	ri_sig_file_t *sfp; //pointer to the current fast5 file
@@ -95,6 +96,27 @@ void ri_idx_add(ri_idx_t *ri, int n, const mm128_t *a){
 		mm128_v *p = &ri->B[a[i].x>>RI_HASH_SHIFT&mask].a;
 		rh_kv_push(mm128_t, 0, *p, a[i]);
 	}
+}
+
+typedef struct {
+	ri_idx_t *ri;
+	mm_bseq1_t *seq;
+	mm128_v *outs;
+} sketch_batch_t;
+
+static void worker_sketch_contig(void *data, long idx, int tid)
+{
+	(void)tid;
+	sketch_batch_t *b = (sketch_batch_t*)data;
+	int i = (int)(idx >> 1);
+	int strand = (int)(idx & 1);
+	mm_bseq1_t *t = &b->seq[i];
+	if (t->l_seq <= 0) return;
+	uint32_t s_len = 0;
+	float *s_values = (float*)calloc(t->l_seq, sizeof(float));
+	ri_seq_to_sig(t->seq, t->l_seq, b->ri->pore, b->ri->k, strand, &s_len, s_values);
+	ri_sketch(0, s_values, t->rid, strand, s_len, b->ri->diff, b->ri->w, b->ri->e, b->ri->n, b->ri->q, b->ri->n_buckets, b->ri->k, b->ri->fine_min, b->ri->fine_max, b->ri->fine_range, &b->outs[idx], 0);
+	free(s_values);
 }
 
 static void *worker_pipeline(void *shared, int step, void *in)
@@ -161,7 +183,29 @@ static void *worker_pipeline(void *shared, int step, void *in)
 				}
 				free(t->seq); free(t->name);
 			}
-		} else{
+		} else if (p->n_threads > 1 && s->n_seq > 0) {
+			int n_tasks = 2 * s->n_seq;
+			int nt = (p->n_threads < n_tasks) ? p->n_threads : n_tasks;
+			mm128_v *outs = (mm128_v*)calloc((size_t)n_tasks, sizeof(mm128_v));
+			sketch_batch_t sb = { p->ri, s->seq, outs };
+			kt_for(nt, worker_sketch_contig, &sb, (long)n_tasks);
+			size_t tot_n = 0;
+			for (int k = 0; k < n_tasks; ++k) tot_n += outs[k].n;
+			if (tot_n > 0) {
+				rh_kv_resize(mm128_t, 0, s->a, s->a.n + tot_n);
+				for (int k = 0; k < n_tasks; ++k) {
+					if (outs[k].n > 0) {
+						memcpy(s->a.a + s->a.n, outs[k].a, outs[k].n * sizeof(mm128_t));
+						s->a.n += outs[k].n;
+					}
+				}
+			}
+			for (int k = 0; k < n_tasks; ++k) ri_kfree(0, outs[k].a);
+			free(outs);
+			for (i = 0; i < s->n_seq; ++i) {
+				free(s->seq[i].seq); free(s->seq[i].name);
+			}
+		} else {
 			for (i = 0; i < s->n_seq; ++i) {
 				mm_bseq1_t* t = &s->seq[i];
 				if (t->l_seq > 0){
@@ -171,14 +215,12 @@ static void *worker_pipeline(void *shared, int step, void *in)
 					ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 0, &s_len, s_values);
 					ri_sketch(0, s_values, t->rid, 0, s_len, p->ri->diff, p->ri->w, p->ri->e, p->ri->n, p->ri->q, p->ri->n_buckets, p->ri->k, p->ri->fine_min, p->ri->fine_max, p->ri->fine_range, &s->a, 0);
 
-					// if(!(p->ri->flag&RI_I_REV_QUERY)){
-						ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 1, &s_len, s_values);
-						ri_sketch(0, s_values, t->rid, 1, s_len, p->ri->diff, p->ri->w, p->ri->e, p->ri->n, p->ri->q, p->ri->n_buckets, p->ri->k, p->ri->fine_min, p->ri->fine_max, p->ri->fine_range, &s->a, 0);
-					// }
+					ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 1, &s_len, s_values);
+					ri_sketch(0, s_values, t->rid, 1, s_len, p->ri->diff, p->ri->w, p->ri->e, p->ri->n, p->ri->q, p->ri->n_buckets, p->ri->k, p->ri->fine_min, p->ri->fine_max, p->ri->fine_range, &s->a, 0);
 
 					free(s_values);
 				}
-				free(t->seq); free(t->name); 
+				free(t->seq); free(t->name);
 			}
 		}
 		free(s->seq); s->seq = 0;
@@ -913,6 +955,7 @@ ri_idx_t* ri_idx_gen(mm_bseq_file_t* fp, ri_pore_t* pore, int diff, int b, int w
 	pl.mini_batch_size = (uint64_t)mini_batch_size < batch_size? mini_batch_size : batch_size;
 	pl.batch_size = batch_size;
 	pl.fp = fp;
+	pl.n_threads = n_threads;
 	pl.ri = ri_idx_init(diff, b, w, e, n, q, n_buckets, k, fine_min, fine_max, fine_range, flag);
 	
 	pl.ri->pore = (ri_pore_t*)ri_kmalloc(pl.ri->km, sizeof(ri_pore_t));

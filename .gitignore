@@ -81,6 +81,7 @@ test/eval/*.summary
 test/*.time
 test/*.idx
 src/*.o
+src/*.d
 
 build/
 __pycache__/

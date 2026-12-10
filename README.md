@@ -36,6 +36,11 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 
 # Recent changes
 
+* **v2.2.1 maintenance release highlights:**
+  * **Chaining & indexing speedups:** Skips unnecessary backtracking/sorting of singleton anchors when `--min-anchors >= 2` (`src/lchain.c`) and parallelizes multi-contig reference sketching across threads via `kt_for` (`src/rindex.c`).
+  * **Same-diagonal secondary-chain handling:** Prevents fragmented sub-chains on the same locus and diagonal from depressing `subsc`/MAPQ (`mm_set_parent_ex` in `src/hit.c`).
+  * **POD5 v0.3.49 & reader fixes:** Upgraded to POD5 v0.3.49 (dynamically linked `libpod5_format.so` on Linux by default; static opt-in with `POD5_STATIC=1`), fixed POD5 batch/error memory leaks, and removed redundant per-read `pod5_init()` / `pod5_get_run_info()` overhead (`src/rsig.c`).
+  * **Bug fixes:** Computed previously-zero `sm:f:` PAF mean chain score (`src/rmap.c`), trimmed leading uncalled stalls by default during `--peaks-file` normalization (`--skip-first-events 1` in `src/main.c`, matching `--moves-file`), prevented `--r10` from clobbering `-x r10*` presets (`src/main.c`), and switched `src/Makefile` to automatic `-MMD -MP` header dependency tracking.
 * **v2.2 release highlights:**
   * **CMake build system & pure C codebase:** Full CMake support alongside standalone GNU Make; all core source is C99 (compiled as C++11 only when POD5/HDF5/gRPC are enabled).
   * **External segmentation & low-memory batch loading:** Support for `--peaks-file`, `--events-file`, `--events-pos-file` (chunk-by-chunk mapping of external events), and `--moves-file` (Dorado move tables) with offset-indexed batch loading and arbitrary line length support.
@@ -57,7 +62,7 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 | Libraries & utilities | `zlib` dev headers (`zlib1g-dev` / `zlib-devel`), `curl` or `wget` | System `zlib` and `curl` (included) |
 
 > **Compiler notes:**
-> * **POD5 (default):** When POD5 support is enabled, all source files are compiled as C++11 and linked against POD5 v0.3.36 pre-built static libraries. On Linux, **GCC 11 or later is required** (GCC 8.x/9.x fail at link time against the pre-built POD5 archives). On macOS, pre-built POD5 v0.3.36 archives are available for **Apple Silicon (`arm64`) only**; Intel macOS (`x86_64`) requires disabling POD5 (`NOPOD5=1` or `-DENABLE_POD5=OFF`).
+> * **POD5 (default):** When POD5 support is enabled, all source files are compiled as C++11 and linked against POD5 v0.3.49 pre-built libraries. On Linux, RawHash2 links against `libpod5_format.so` by default (requiring GLIBC 2.28 / GLIBCXX 3.4.22; pass `POD5_STATIC=1` or `-DPOD5_STATIC=ON` on GCC 14+ for static linking). On macOS, pre-built POD5 v0.3.49 archives are available for **Apple Silicon (`arm64`) only**; Intel macOS (`x86_64`) requires disabling POD5 (`NOPOD5=1` or `-DENABLE_POD5=OFF`).
 > * **Using a non-default compiler or Conda toolchain:** On older Linux clusters whose system GCC is < 11, either load a newer GCC module and pass `CXX=/path/to/g++ CC=/path/to/gcc` (Make) or `-DCMAKE_CXX_COMPILER=/path/to/g++ -DCMAKE_C_COMPILER=/path/to/gcc` (CMake), or install a self-contained toolchain via Conda: `conda create -n rawhash2-build cxx-compiler cmake make zlib`.
 > * **Pure C99 build (no POD5/HDF5/gRPC):** With `make NOPOD5=1` (or `-DENABLE_POD5=OFF`), RawHash2 compiles as pure C99 with any C99-compatible C compiler (`gcc`, `clang`, etc.), though POD5 input will not be available.
 > * **CPU portability:** Default builds compile with `-march=native` for maximum speed on the build host. If you plan to run the binary across heterogeneous cluster nodes, add `PORTABLE=1` (Make) or `-DPORTABLE=ON` (CMake) to target portable `x86-64-v2` (or override with `MARCH=...` / `-DARCH_FLAG=...`).
@@ -65,7 +70,7 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 ## Quick Start
 
 * **Option 1: Pre-built release binary or submodule-complete source tarball** (see [GitHub Releases](https://github.com/STORMgroup/RawHash2/releases)):
-  * Download `RawHash2-2.2-Linux-x86_64.tar.gz` (portable pre-built binary + pore models) or `RawHash2-2.2.tar.gz` (source tarball with all submodules bundled; GitHub's auto-generated "Source code" archives do **not** include submodules).
+  * Download `RawHash2-2.2.1-Linux-x86_64.tar.gz` or `RawHash2-2.2.1-macOS-arm64.tar.gz` (portable pre-built binary + pore models), or `RawHash2-2.2.1.tar.gz` (source tarball with all submodules bundled; GitHub's auto-generated "Source code" archives do **not** include submodules).
 
 * **Option 2: Build from GitHub (`--recursive` is required to fetch submodules):**
 

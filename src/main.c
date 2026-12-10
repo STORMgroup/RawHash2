@@ -10,7 +10,7 @@
 #include "rlive.h"
 #endif
 
-#define RH_VERSION "2.2"
+#define RH_VERSION "2.2.1"
 
 static ko_longopt_t long_options[] = {
 	{ (char*)"level_column",     	ko_required_argument, 	300 },
@@ -370,8 +370,10 @@ int main(int argc, char *argv[])
 	ri_live_opt_init(&live_opt);
 #endif
 
+	const char *preset_arg = 0;
 	while ((c = ketopt(&o, argc, argv, 1, opt_str, long_options)) >= 0) {
 		if (c == 'x') {
+			preset_arg = o.arg;
 			if (ri_set_opt(o.arg, &ipt, &opt) < 0) {
 				fprintf(stderr, "[ERROR] unknown preset '%s'\n", o.arg);
 				return 1;
@@ -388,11 +390,16 @@ int main(int argc, char *argv[])
 
 	while ((c = ketopt(&o, argc, argv, 1, opt_str, long_options)) >= 0) {
 		if (c == 363) { // --r10: backward-compat alias for `-x r10`
-			ri_set_opt("r10", &ipt, &opt);
-		} else if (c == 374) { // --moves-file: auto-set defaults (user can override in second pass)
+			if (preset_arg && strncmp(preset_arg, "r10", 3) == 0) {
+				fprintf(stderr, "[WARNING] --r10 is redundant with -x %s and ignored.\n", preset_arg);
+			} else {
+				ri_set_opt("r10", &ipt, &opt);
+			}
+		} else if (c == 374) { // --moves-file: auto-set defaults (user can override in third pass)
 			opt.skip_first_events = 1;
 			ipt.diff = -1; // disable sig-diff filtering: move tables give best accuracy without it
-		} else if (c == 372) { // --peaks-file: auto-set defaults (user can override in second pass)
+		} else if (c == 372) { // --peaks-file: auto-set defaults (user can override in third pass)
+			opt.skip_first_events = 1; // trim leading uncalled stall before first peak
 			ipt.diff = -1; // disable sig-diff filtering: peaks give 1:1 event-to-base
 		}
 	}
@@ -657,7 +664,7 @@ int main(int argc, char *argv[])
 		fprintf(fp_help, "                        Converts move boundaries to segmentation peaks.\n");
 		fprintf(fp_help, "                        Format: read_id<TAB>mv:B:c,STRIDE,0,1,...<TAB>ts:i:OFFSET\n");
 		fprintf(fp_help, "                        Use test/scripts/extract_moves_from_bam.sh to generate this file.\n");
-		fprintf(fp_help, "    --skip-first-events INT  skip the first INT events [%u] (auto-set to 1 with --moves-file)\n", opt.skip_first_events);
+		fprintf(fp_help, "    --skip-first-events INT  skip the first INT events [%u] (auto-set to 1 with --moves-file and --peaks-file)\n", opt.skip_first_events);
 		fprintf(fp_help, "    --no-index-ext-data  load --peaks-file/--events-file/--moves-file fully into memory at startup\n");
 		fprintf(fp_help, "                         instead of building a per-read offset index. The default (no flag) scans\n");
 		fprintf(fp_help, "                         the file once to record (read_id -> byte offset) and loads only the reads\n");

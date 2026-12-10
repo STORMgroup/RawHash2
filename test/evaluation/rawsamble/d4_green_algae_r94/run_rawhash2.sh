@@ -36,4 +36,4 @@ bash ../../../scripts/run_minimap2_multimap.sh "${OUTDIR}" ${READS} ${REF} ${THR
 echo "Rawsamble chained read percentage:" >> "${OUTDIR}/${DATASET}_rawsamble_${PRESET}.results"
 python ../../../scripts/evaluate_gfa.py "${OUTDIR}/${DATASET}_rawsamble_${PRESET}.gfa" "${OUTDIR}/true_mappings.paf" >> "${OUTDIR}/${DATASET}_rawsamble_${PRESET}.results"
 echo "Minimap2 chained read percentage:" >> "${OUTDIR}/${DATASET}_rawsamble_${PRESET}.results"
-python ../../../scripts/evaluate_gfa.py "${OUTDIR}/mm2_overlaps.gfa" "${OUTDIR}/true_mappings.paf" >> "${OUTDIR}/${DATASET}_rawsamble_${PRESET}.results" >> "${OUTDIR}/${DATASET}_rawsamble_${PRESET}.results"
+python ../../../scripts/evaluate_gfa.py "${OUTDIR}/mm2_overlaps.gfa" "${OUTDIR}/true_mappings.paf" >> "${OUTDIR}/${DATASET}_rawsamble_${PRESET}.results"

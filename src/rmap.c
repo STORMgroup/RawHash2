@@ -475,7 +475,7 @@ void ri_map_frag(const ri_idx_t *ri,
 
 	//Find primary chains
 	reg->creg = mm_gen_regs(b->km, hash, reg->offset+n_events, reg->n_cregs, u, seed_hits);
-	mm_set_parent(b->km, opt->mask_level, opt->mask_len, reg->n_cregs, reg->creg, opt->flag&RI_M_HARD_MLEVEL, opt->alt_drop);
+	mm_set_parent_ex(b->km, opt->mask_level, opt->mask_len, reg->n_cregs, reg->creg, opt->flag&RI_M_HARD_MLEVEL, opt->alt_drop, opt->bw);
 	if(!(opt->flag&RI_M_ALL_CHAINS))
 		mm_select_sub(b->km, opt->pri_ratio, opt->best_n, 1, opt->max_target_gap_length * 0.8, &(reg->n_cregs), reg->creg);
 
@@ -656,7 +656,11 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 	mm_reg1_t* chains = reg->creg;
 
 	if(!chains) {reg->n_cregs = 0;}
-	float mean_chain_score = 0;
+	float mean_chain_score = 0.0f;
+	if (reg->n_cregs > 0) {
+		for (int ci = 0; ci < reg->n_cregs; ++ci) mean_chain_score += chains[ci].score;
+		mean_chain_score /= reg->n_cregs;
+	}
 
 	/* --output-chains: log chain details to stderr for each read */
 	if ((opt->flag & RI_M_OUTPUT_CHAINS) && read_name) {
