@@ -1,0 +1,119 @@
+name: Build and Publish Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g., 2.2)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  source-tarball:
+    name: Package source tarball (with submodules)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve and verify version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          SRC_VER=$(sed -n 's/^#define RH_VERSION "\([^"]*\)"/\1/p' src/main.c)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Tag version: $VER | src/main.c RH_VERSION: $SRC_VER"
+          if [ "$VER" != "$SRC_VER" ]; then
+            echo "::error::Tag version ($VER) does not match RH_VERSION ($SRC_VER) in src/main.c"
+            exit 1
+          fi
+
+      - name: Package submodule-complete source tarball
+        run: |
+          SKIP_BINARY=1 scripts/package_release.sh "${{ steps.ver.outputs.version }}" release_dist
+
+      - name: Upload source artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-source
+          path: release_dist/RawHash2-*.tar.gz
+
+  binary-tarball:
+    name: Build portable binary (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux-x86_64
+            os: ubuntu-22.04
+          - label: macOS-arm64
+            os: macos-14
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake zlib1g-dev curl
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build and package portable binary
+        run: |
+          SKIP_SOURCE=1 scripts/package_release.sh "${{ steps.ver.outputs.version }}" release_dist
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: release_dist/RawHash2-*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: [source-tarball, binary-tarball]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release_dist
+        run: |
+          sha256sum RawHash2-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release_dist/RawHash2-*.tar.gz
+            release_dist/SHA256SUMS.txt

@@ -6,6 +6,8 @@
 # Options (passed through to src/Makefile):
 #   DEBUG=1     Debug build (-O2 -fsanitize=address -g)
 #   PROFILE=1   Profiling build (-g -fno-omit-frame-pointer -DPROFILERH=1)
+#   PORTABLE=1  Portable binary without -march=native (uses -march=x86-64-v2 on x86_64)
+#   MARCH=...   Override -march target (e.g., MARCH=x86-64-v3)
 #   NOPOD5=1    Disable POD5 support (enabled by default)
 #   NOHDF5=0    Enable HDF5/FAST5 support (disabled by default)
 #   NOSLOW5=0   Enable SLOW5/BLOW5 support (disabled by default)
@@ -76,6 +78,8 @@ help:
 	@echo "Standalone options (passed to src/Makefile):"
 	@echo "  DEBUG=1       Debug build (-O2 -fsanitize=address -g)"
 	@echo "  PROFILE=1     Profiling build (-g -fno-omit-frame-pointer)"
+	@echo "  PORTABLE=1    Portable binary without -march=native (-march=x86-64-v2 on x86_64)"
+	@echo "  MARCH=...     Override -march target (e.g., MARCH=x86-64-v3)"
 	@echo "  NOPOD5=1      Disable POD5 support"
 	@echo "  NOHDF5=0      Enable HDF5/FAST5 support (disabled by default)"
 	@echo "  NOSLOW5=0     Enable SLOW5/BLOW5 support (disabled by default)"

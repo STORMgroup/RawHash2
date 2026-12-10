@@ -10,7 +10,7 @@
 #include "rlive.h"
 #endif
 
-#define RH_VERSION "2.5"
+#define RH_VERSION "2.2"
 
 static ko_longopt_t long_options[] = {
 	{ (char*)"level_column",     	ko_required_argument, 	300 },

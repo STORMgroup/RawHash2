@@ -8,9 +8,9 @@
 
 # RawHash2 Overview
 
-RawHash2 is a hash-based mechanism to map raw nanopore signals to a reference genome in real-time. To achieve this, it 1) generates an index from the reference genome and 2) efficiently and accurately maps the raw signals to the reference genome such that it can match the throughput of nanopore sequencing even when analyzing large genomes (e.g., human genome.
+RawHash2 is a hash-based mechanism to map raw nanopore signals to a reference genome in real-time. To achieve this, it 1) generates an index from the reference genome and 2) efficiently and accurately maps the raw signals to the reference genome such that it can match the throughput of nanopore sequencing even when analyzing large genomes (e.g., human genome).
 
-Rawsamble is a mechanism that finds overlaps betweel raw signals without a reference genome (all-vs-all overlapping). The overlap information is generated in a PAF output and can be used by assemblers such as `miniasm` to construct *de novo* assemblies.
+Rawsamble is a mechanism that finds overlaps between raw signals without a reference genome (all-vs-all overlapping). The overlap information is generated in a PAF output and can be used by assemblers such as `miniasm` to construct *de novo* assemblies.
 
 Below figure shows the overview of the steps that RawHash2 takes to find matching regions between a reference genome and a raw nanopore signal.
 
@@ -26,13 +26,15 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 
 # Recent changes
 
-* **MinKNOW gRPC real-time streaming (BETA):** Live adaptive sampling via MinKNOW, pod5 replay, or Icarust simulator. See [MinKNOW Integration and Adaptive Sampling](#minknow-integration-and-adaptive-sampling) below and the full guide at [live/LIVE.md](live/LIVE.md).
-* **Rawsamble overlapping:** All-vs-all raw signal overlapping for *de novo* assembly. See [Rawsamble section](#rawsamble-for-overlapping-and-assembly-construction).
-* **Adaptive quantization:** Dynamic bucket sizing based on signal distribution — significant accuracy and performance gains.
-* **RawAlign DTW integration:** Signal alignment via Dynamic Time Warping (experimental). See citation below.
-* **Pure C codebase:** All source is C; compiled as C++ only when POD5/HDF5 are enabled.
-* **RawHash2 release:** Substantial improvements over RawHash v1, which is still available from [this release](https://github.com/CMU-SAFARI/RawHash/releases/tag/v1.0).
-* **Selective format compilation:** HDF5, SLOW5, and POD5 can each be enabled/disabled independently.
+* **v2.2 release highlights:**
+  * **CMake build system & pure C codebase:** Full CMake support alongside standalone GNU Make; all core source is C99 (compiled as C++11 only when POD5/HDF5/gRPC are enabled).
+  * **External segmentation & low-memory batch loading:** Support for `--peaks-file`, `--events-file`, `--events-pos-file` (chunk-by-chunk mapping of external events), and `--moves-file` (Dorado move tables) with offset-indexed batch loading and arbitrary line length support.
+  * **R10.x presets & homopolymer compression:** Dedicated `-x r10` / `-x r10fast` and `-x r10ava*` presets with `--sig-diff` bucket-level homopolymer compression.
+  * **MinKNOW gRPC real-time streaming (BETA):** Live adaptive sampling via MinKNOW, pod5 replay, or Icarust simulator. See [MinKNOW Integration and Adaptive Sampling](#minknow-integration-and-adaptive-sampling) and [live/LIVE.md](live/LIVE.md).
+  * **RawAlign DTW CIGAR output:** Optional DTW alignment traceback (`--dtw-output-cigar`) alongside DTW chain evaluation.
+  * **Multithreaded SLOW5 I/O & portable release builds:** Batched multithreaded SLOW5 reading, plus `PORTABLE=1` / `-DPORTABLE=ON` for cross-CPU release binaries.
+* **Rawsamble overlapping (published in *Bioinformatics*, 2026):** All-vs-all raw signal overlapping for *de novo* assembly. See [Rawsamble section](#rawsamble-for-overlapping-and-assembly-construction) and citation below.
+* **Adaptive quantization & selective format compilation:** Dynamic bucket sizing and independent toggles for POD5 (default), HDF5/FAST5, and SLOW5/BLOW5. Earlier releases (v1.0, v2.1) remain available under [CMU-SAFARI/RawHash releases](https://github.com/CMU-SAFARI/RawHash/releases).
 
 # Installation
 
@@ -40,15 +42,22 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 
 | Requirement | Linux | macOS |
 |---|---|---|
-| C++ compiler | GCC 11+ (`g++` 11 or later) | Xcode Command Line Tools (Apple Clang) |
-| CMake | 3.16+ (for CMake build only) | 3.16+ (for CMake build only) |
-| GNU Make | Required | Required |
+| C / C++ compiler | **GCC 11+** (`gcc`/`g++` 11+; or Clang 13+ with libstdc++ 11+) | Xcode Command Line Tools (Apple Clang; Apple Silicon `arm64` for POD5) |
+| Build tools | GNU Make; CMake 3.16+ (recommended) | GNU Make; CMake 3.16+ (recommended) |
+| Libraries & utilities | `zlib` dev headers (`zlib1g-dev` / `zlib-devel`), `curl` or `wget` | System `zlib` and `curl` (included) |
 
-> **Note:** When POD5 support is enabled (the default), all source files are compiled as C++ and linked against POD5 v0.3.36's pre-built static libraries. These libraries require GCC 11 or later on Linux. GCC 8.x is known to fail at link time. If you cannot upgrade GCC, you can disable POD5 with `make NOPOD5=1` to compile with any C99-compatible compiler, but POD5 signal input will not be available.
+> **Compiler notes:**
+> * **POD5 (default):** When POD5 support is enabled, all source files are compiled as C++11 and linked against POD5 v0.3.36 pre-built static libraries. On Linux, **GCC 11 or later is required** (GCC 8.x/9.x fail at link time against the pre-built POD5 archives). On macOS, pre-built POD5 v0.3.36 archives are available for **Apple Silicon (`arm64`) only**; Intel macOS (`x86_64`) requires disabling POD5 (`NOPOD5=1` or `-DENABLE_POD5=OFF`).
+> * **Using a non-default compiler or Conda toolchain:** On older Linux clusters whose system GCC is < 11, either load a newer GCC module and pass `CXX=/path/to/g++ CC=/path/to/gcc` (Make) or `-DCMAKE_CXX_COMPILER=/path/to/g++ -DCMAKE_C_COMPILER=/path/to/gcc` (CMake), or install a self-contained toolchain via Conda: `conda create -n rawhash2-build cxx-compiler cmake make zlib`.
+> * **Pure C99 build (no POD5/HDF5/gRPC):** With `make NOPOD5=1` (or `-DENABLE_POD5=OFF`), RawHash2 compiles as pure C99 with any C99-compatible C compiler (`gcc`, `clang`, etc.), though POD5 input will not be available.
+> * **CPU portability:** Default builds compile with `-march=native` for maximum speed on the build host. If you plan to run the binary across heterogeneous cluster nodes, add `PORTABLE=1` (Make) or `-DPORTABLE=ON` (CMake) to target portable `x86-64-v2` (or override with `MARCH=...` / `-DARCH_FLAG=...`).
 
 ## Quick Start
 
-* Clone the code from its GitHub repository (`--recursive` must be used):
+* **Option 1: Pre-built release binary or submodule-complete source tarball** (see [GitHub Releases](https://github.com/STORMgroup/RawHash2/releases)):
+  * Download `RawHash2-2.2-Linux-x86_64.tar.gz` (portable pre-built binary + pore models) or `RawHash2-2.2.tar.gz` (source tarball with all submodules bundled; GitHub's auto-generated "Source code" archives do **not** include submodules).
+
+* **Option 2: Build from GitHub (`--recursive` is required to fetch submodules):**
 
 ```bash
 git clone --recursive https://github.com/STORMgroup/RawHash2.git rawhash2
@@ -67,7 +76,7 @@ make cmake
 make
 ```
 
-Both methods produce the binary at `bin/rawhash2`. By default, RawHash2 compiles with **POD5 support only**. To enable HDF5/FAST5 or SLOW5/BLOW5 support, see the section below.
+Both methods produce the binary at `bin/rawhash2`. By default, RawHash2 compiles with **POD5 support only**. To enable HDF5/FAST5 or SLOW5/BLOW5 support, or to build a portable binary (`PORTABLE=1` / `-DPORTABLE=ON`), see the section below.
 
 ## Compiling with HDF5, SLOW5, and POD5
 
@@ -336,7 +345,10 @@ By default, RawHash2 uses a built-in t-test peak detector to segment raw signal 
 |--------|------------------------------------------------|----------|
 | `--peaks-file` | `read_id  peak1 peak2 ... peakN` | Pre-computed segment boundaries |
 | `--events-file` | `read_id  ev1 ev2 ... evN` | Pre-computed event-level values |
+| `--events-pos-file` | `read_id  pos1 pos2 ... posN` | End sample position per event in `--events-file` (maps chunk by chunk) |
 | `--moves-file` | `read_id  mv:B:c,STRIDE,0,1,...  ts:i:OFFSET` | Dorado move tables (neural-network segmentation) |
+
+By default, external files are offset-indexed and loaded per batch for bounded memory usage (pass `--no-index-ext-data` to load the full file into RAM upfront).
 
 **Extract move tables from a dorado BAM:**
 
@@ -468,14 +480,14 @@ If you use RawHash (or RawHash2) in your work, please consider citing the follow
 If you use Rawsamble (i.e., all-vs-all overlapping functionality integrated in RawHash2) please consider citing the following work along with RawHash and RawHash2: 
 
 ```bibtex
-@article{firtina_rawsamble_2024,
-  title = {{Rawsamble: Overlapping and Assembling Raw Nanopore Signals using a Hash-based Seeding Mechanism}},
-  author = {Firtina, Can and Mordig, Maximilian and Mustafa, Harun and Goswami, Sayan and Mansouri Ghiasi, Nika and Mercogliano, Stefano and Eris, Furkan and Lindegger, Joël and Kahles, Andre and Mutlu, Onur},
-  journal = {arXiv},
-  year = {2024},
-  month = oct,
-  doi = {10.48550/arXiv.2410.17801},
-  url = {https://doi.org/10.48550/arXiv.2410.17801},
+@article{firtina2026rawsamble,
+	title = {{Rawsamble}: Overlapping Raw Nanopore Signals using a Hash-based Seeding Mechanism},
+	author = {Firtina, Can and Mordig, Maximilian and Mustafa, Harun and Goswami, Sayan and Mansouri Ghiasi, Nika and Mercogliano, Stefano and Eris, Furkan and Lindegger, Joël and Kahles, Andre and Mutlu, Onur},
+	journal = {Bioinformatics},
+	year = {2026},
+	month = feb,
+	doi = {10.1093/bioinformatics/btag087},
+	url = {https://doi.org/10.1093/bioinformatics/btag087},
 }
 ```
 

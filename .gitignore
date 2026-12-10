@@ -104,3 +104,6 @@ extern/tensorflow/
 
 test/evaluation/read_mapping/*_parameters/
 test/evaluation/read_mapping/s_modify.py
+
+src/rawhash2
+release_dist/

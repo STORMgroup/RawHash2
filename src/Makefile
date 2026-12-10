@@ -5,6 +5,8 @@
 # Options:
 #   DEBUG=1     Debug build (-O2 -fsanitize=address -g)
 #   PROFILE=1   Profiling build (-g -fno-omit-frame-pointer -DPROFILERH=1)
+#   PORTABLE=1  Portable binary without -march=native (uses -march=x86-64-v2 on x86_64)
+#   MARCH=...   Override -march target (e.g., MARCH=x86-64-v3)
 #   NOPOD5=1    Disable POD5 support
 #   NOHDF5=0    Enable HDF5/FAST5 support (disabled by default)
 #   NOSLOW5=0   Enable SLOW5/BLOW5 support (disabled by default)
@@ -83,7 +85,13 @@ ARCH_DEFS  =
 
 # --- x86 / x86_64 ---
 ifneq ($(filter x86_64 i686 i386,$(SYSTEM_PROCESSOR)),)
-    ARCH_FLAGS += -march=native
+    ifdef MARCH
+        ARCH_FLAGS += -march=$(MARCH)
+    else ifeq ($(PORTABLE),1)
+        ARCH_FLAGS += -march=x86-64-v2
+    else
+        ARCH_FLAGS += -march=native
+    endif
     # Detect immintrin.h availability
     HAVE_IMMINTRIN := $(shell echo '\#include <immintrin.h>' | \
         $(if $(filter 1,$(NEED_CXX)),$(CXX),$(CC)) -x c -fsyntax-only - 2>/dev/null && echo 1 || echo 0)
@@ -96,10 +104,14 @@ endif
 ifneq ($(filter aarch64 arm64 ARM64,$(SYSTEM_PROCESSOR)),)
     ARCH_FLAGS += -fsigned-char
     ARCH_DEFS  += -D_FILE_OFFSET_BITS=64
-    # -march=native may not work on all Apple Silicon toolchains
-    MARCH_OK := $(shell $(if $(filter 1,$(NEED_CXX)),$(CXX),$(CC)) -march=native -x c -c /dev/null -o /dev/null 2>/dev/null && echo 1 || echo 0)
-    ifeq ($(MARCH_OK),1)
-        ARCH_FLAGS += -march=native
+    ifdef MARCH
+        ARCH_FLAGS += -march=$(MARCH)
+    else ifneq ($(PORTABLE),1)
+        # -march=native may not work on all Apple Silicon toolchains
+        MARCH_OK := $(shell $(if $(filter 1,$(NEED_CXX)),$(CXX),$(CC)) -march=native -x c -c /dev/null -o /dev/null 2>/dev/null && echo 1 || echo 0)
+        ifeq ($(MARCH_OK),1)
+            ARCH_FLAGS += -march=native
+        endif
     endif
 endif
 
@@ -107,9 +119,13 @@ endif
 ifneq ($(filter arm armv7l armv6l,$(SYSTEM_PROCESSOR)),)
     ARCH_FLAGS += -fsigned-char -mfpu=neon
     ARCH_DEFS  += -D_FILE_OFFSET_BITS=64
-    MARCH_OK := $(shell $(CC) -march=native -x c -c /dev/null -o /dev/null 2>/dev/null && echo 1 || echo 0)
-    ifeq ($(MARCH_OK),1)
-        ARCH_FLAGS += -march=native
+    ifdef MARCH
+        ARCH_FLAGS += -march=$(MARCH)
+    else ifneq ($(PORTABLE),1)
+        MARCH_OK := $(shell $(CC) -march=native -x c -c /dev/null -o /dev/null 2>/dev/null && echo 1 || echo 0)
+        ifeq ($(MARCH_OK),1)
+            ARCH_FLAGS += -march=native
+        endif
     endif
 endif
 
@@ -311,9 +327,22 @@ endif
 .PHONY: all subset clean help zstd hdf5 slow5 pod5 \
         check_hdf5 check_slow5 check_pod5
 
-all: $(EXT_TARGETS) $(CHECK_TARGETS) $(PROG)
+# Run stages sequentially so parallel builds (make -jN) never compile or check
+# before external dependencies (zstd/pod5/hdf5/slow5) have finished downloading/building.
+all:
+ifneq ($(strip $(EXT_TARGETS)),)
+	+$(MAKE) $(EXT_TARGETS)
+endif
+ifneq ($(strip $(CHECK_TARGETS)),)
+	+$(MAKE) $(CHECK_TARGETS)
+endif
+	+$(MAKE) $(PROG)
 
-subset: $(CHECK_TARGETS) $(PROG)
+subset:
+ifneq ($(strip $(CHECK_TARGETS)),)
+	+$(MAKE) $(CHECK_TARGETS)
+endif
+	+$(MAKE) $(PROG)
 
 # =====================================================================
 # Link
