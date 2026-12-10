@@ -347,7 +347,7 @@ const char* ri_maptopt_dtw_mode_to_string(uint32_t dtw_border_constraint){
 
 int main(int argc, char *argv[])
 {
-	const char *opt_str = "k:d:p:e:q:w:n:o:t:K:x:h";
+	const char *opt_str = "k:d:p:e:q:w:n:o:t:K:x:hV";
 	ketopt_t o = KETOPT_INIT;
 	ri_mapopt_t opt;
   	ri_idxopt_t ipt;
@@ -585,7 +585,7 @@ int main(int argc, char *argv[])
 
 		fprintf(fp_help, "  General:\n");
 		fprintf(fp_help, "    -h           show this help message\n");
-		fprintf(fp_help, "    --version    show version number\n");
+		fprintf(fp_help, "    -V, --version  show version number\n");
 
 		fprintf(fp_help, "\n  Pore Model:\n");
 		fprintf(fp_help, "    -p FILE      pore model file []\n");
@@ -764,13 +764,12 @@ int main(int argc, char *argv[])
 
 	
 	ri_pore_t pore;
-	pore.pore_vals = NULL;
-	pore.pore_inds = NULL;
+	memset(&pore, 0, sizeof(ri_pore_t));
 	pore.max_val = -5000.0;
 	pore.min_val = 5000.0;
 	if(!(ipt.flag&RI_I_OUT_QUANTIZE)){
-		if((!idx_rdr->is_idx && fpore == 0) && !(!(ipt.flag&RI_I_REV_QUERY) && ipt.flag&RI_I_SIG_TARGET)){
-			fprintf(stderr, "[ERROR] missing input: please specify a pore model file with -p when generating the index from a sequence file\n");
+		if(!idx_rdr->is_idx && fpore == 0){
+			fprintf(stderr, "[ERROR] missing input: please specify a pore model file with -p when generating an index\n");
 			ri_idx_reader_close(idx_rdr);
 			return 1;
 		}else if(!idx_rdr->is_idx && fpore){
@@ -855,6 +854,24 @@ int main(int argc, char *argv[])
 #endif
 		) ri_mapopt_update(&opt, ri);
 		if (ri_verbose >= 3) ri_idx_stat(ri);
+		if ((opt.flag & RI_M_DTW_EVALUATE_CHAINS) && !(ri->flag & RI_I_STORE_SIG) &&
+		    (argc - (o.ind + 1) > 0
+#ifndef NGRPCRH
+		     || live_mode
+#endif
+		    )) {
+			fprintf(stderr, "[ERROR] --dtw-evaluate-chains requires an index built with --store-sig\n");
+			ri_idx_destroy(ri);
+			ri_idx_reader_close(idx_rdr);
+			if(pore.pore_vals) free(pore.pore_vals);
+			if(pore.pore_inds) free(pore.pore_inds);
+			if(opt.ext_peaks) ri_destroy_ext_peaks(opt.ext_peaks);
+			if(opt.ext_events) ri_destroy_ext_events(opt.ext_events);
+			if(opt.ext_events_pos) ri_destroy_ext_peaks(opt.ext_events_pos);
+			if(opt.ext_peaks_index) ri_destroy_ext_peaks_index(opt.ext_peaks_index);
+			if(opt.ext_events_index) ri_destroy_ext_events_index(opt.ext_events_index);
+			return 1;
+		}
 #ifndef NGRPCRH
 		if (live_mode) {
 			ret = ri_map_live(ri, &opt, &live_opt, n_threads);
