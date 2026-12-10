@@ -373,7 +373,7 @@ $(PROG): $(OBJS)
 # Compile: all .c files use the same compiler (CC or CXX)
 # =====================================================================
 %.o: %.c
-	$(COMPILER) -c $(LANG_MODE) $(ALL_FLAGS) $(INCLUDES) $< -o $@
+	$(COMPILER) -c $(LANG_MODE) $(ALL_FLAGS) $(INCLUDES) -MMD -MP $< -o $@
 
 # =====================================================================
 # External dependency: zstd
@@ -462,7 +462,7 @@ endif
 # Clean
 # =====================================================================
 clean:
-	rm -f *.o $(PROG) *~
+	rm -f *.o *.d $(PROG) *~
 
 # =====================================================================
 # Help
@@ -481,15 +481,6 @@ help:
 	@echo "  make subset   Skip recompiling external dependencies"
 
 # =====================================================================
-# Header dependency rules
+# Automatic header dependency tracking (generated via -MMD -MP)
 # =====================================================================
-rsketch.o: rutils.h rh_kvec.h
-lchain.o: kalloc.h rutils.h rseed.h rsketch.h chain.h krmq.h
-hit.o: chain.h kalloc.h khash.h rmap.h
-rsig.o: rsig.h rh_kvec.h
-rseed.o: rsketch.h kalloc.h rutils.h rindex.h
-rmap.o: rmap.h rindex.h rsig.h kthread.h rh_kvec.h rutils.h rsketch.h revent.h sequence_until.h dtw.h chain.h khash.h
-revent.o: roptions.h kalloc.h
-rindex.o: rindex.h roptions.h rutils.h rsketch.h rsig.h bseq.h khash.h rh_kvec.h kthread.h revent.h
-main.o: rawhash.h ketopt.h rutils.h
-dtw.o: dtw.h rutils.h
+-include $(OBJS:.o=.d)

@@ -51,21 +51,21 @@ conda activate rawhash2-live
 # 3. Build with gRPC support
 make cmake CMAKE_OPTS="-DENABLE_GRPC=ON"
 
-# 4. Index a reference (offline, one-time)
-bin/rawhash2 -x viral \
-  -p extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model \
-  -d ref.idx test/data/d1_sars-cov-2_r94/ref.fa
+# 4. Index a reference (offline, one-time; R10.x is default in v2.5)
+bin/rawhash2 -x r10 \
+  -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
+  -d ref.idx test/data/d1_sarscov2_r1041/ref.fa
 
 # 5. Start a replay server (terminal 1)
 pip install grpcio grpcio-tools pod5
-python3 pod5_replay_server.py \
-  --pod5 test/data/d1_sars-cov-2_r94/small_pod5_files/small.pod5 \
+python3 live/pod5_replay_server.py \
+  --pod5 test/data/d1_sarscov2_r1041/small_pod5_files/small.pod5 \
   --port 10111 --mode uncalibrated --chunk-size 4000
 
 # 6. Map live (terminal 2)
 bin/rawhash2 --live --live-port 10111 \
   --live-uncalibrated --live-no-sig-filter \
-  -x viral -t 16 ref.idx > live.paf
+  -x r10 -t 16 ref.idx > live.paf
 ```
 
 ---
@@ -176,32 +176,31 @@ make cmake CMAKE_OPTS="-DENABLE_GRPC=ON -DCMAKE_PREFIX_PATH=$CONDA_PREFIX"
 
 The index is built once from a reference FASTA, identical to regular file-based mapping. Choose the pore model matching your sequencing chemistry:
 
-**R9.4 (legacy):**
+**R10.4 / R10.4.1 (default in v2.5):**
 
 ```bash
-bin/rawhash2 -x <preset> \
-  -p extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model \
+bin/rawhash2 -x r10 \
+  -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
   -d ref.idx -t 16 ref.fa
 ```
 
-**R10.4.1:**
+**R9.4 (legacy):**
 
 ```bash
-bin/rawhash2 -x <preset> --r10 \
-  -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
+bin/rawhash2 -x r9 \
+  -p extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model \
   -d ref.idx -t 16 ref.fa
 ```
 
 **Presets:**
 
-| Preset | Use case | Typical organisms |
-|--------|----------|-------------------|
-| `viral` | Viral genomes | SARS-CoV-2, influenza |
-| `sensitive` | Small-medium genomes (<500M) | E. coli, yeast, Drosophila |
-| `fast` | Large genomes (>500M) | Human |
-| `faster` | Very large metagenomes (>10G) | Complex environmental samples |
+| Preset | Chemistry / Genome size | Typical organisms |
+|--------|-------------------------|-------------------|
+| `r10` *(default)* | R10.x genomes `< 500 Mb` | SARS-CoV-2, *E. coli*, yeast, fly, plants |
+| `r10large` | R10.x large genomes `>= 500 Mb` | Mouse, human |
+| `r9small`, `r9`, `r9large`, `r9faster` | Legacy R9.4 (`--help-legacy`) | R9.4 viral, microbial, mammalian, metagenomes |
 
-> The preset, pore model, and `--r10` flag used for indexing **must match** what you use during live mapping. A mismatch will cause 0% mapping rate.
+> The preset family and pore model used for indexing **must match** what you use during live mapping. A mismatch will cause 0% mapping rate.
 
 ---
 
@@ -240,7 +239,7 @@ bin/rawhash2 --live \
   --live-first-channel 1 --live-last-channel 512 \
   --live-uncalibrated \
   --live-no-sig-filter \
-  -x <preset> [--r10] -t 16 \
+  -x r10 -t 16 \
   ref.idx > live.paf
 ```
 
@@ -281,7 +280,7 @@ bin/rawhash2 --live --live-port 10001 \
   --live-tls --live-tls-cert /path/to/Icarust/static/tls_certs/ca.crt \
   --live-uncalibrated --live-no-sig-filter \
   --live-duration 60 \
-  -x sensitive --r10 -t 16 \
+  -x r10 -t 16 \
   ref.idx > live.paf
 ```
 
@@ -301,7 +300,7 @@ bin/rawhash2 --live \
   --live-port 8004 \
   --live-tls --live-tls-cert /path/to/minknow/ca.crt \
   --live-first-channel 1 --live-last-channel 512 \
-  -x <preset> [--r10] -t 16 \
+  -x r10 -t 16 \
   ref.idx > live.paf
 ```
 
@@ -339,8 +338,7 @@ Notes:
 
 | Flag | Description |
 |------|-------------|
-| `-x <preset>` | Mapping preset (`viral`, `sensitive`, `fast`, `faster`) |
-| `--r10` | R10.4.1 pore model parameters |
+| `-x <preset>` | Mapping preset (`r10` default `<500 Mb`, `r10large` `>=500 Mb`; legacy R9: `r9small`, `r9`, `r9large`, `r9faster`) |
 | `-t INT` | Number of threads for parallel per-channel mapping |
 | `-c INT` | Chunk size (samples per chunk; default 4000) |
 | `--max-num-chunk INT` | Maximum chunks per read before declaring unmapped (default 5) |
@@ -352,17 +350,17 @@ Notes:
 bin/rawhash2 --live --live-debug --live-port 10111 ref.idx 2>debug.log
 
 # Replay server, uncalibrated, 16 threads
-bin/rawhash2 --live --live-port 10111 --live-uncalibrated -x viral -t 16 ref.idx > live.paf
+bin/rawhash2 --live --live-port 10111 --live-uncalibrated -x r10 -t 16 ref.idx > live.paf
 
 # Icarust with TLS, 60-second run
 bin/rawhash2 --live --live-port 10001 --live-tls \
   --live-tls-cert /path/to/ca.crt --live-duration 60 \
-  --live-uncalibrated -x sensitive --r10 -t 16 ref.idx > live.paf
+  --live-uncalibrated -x r10 -t 16 ref.idx > live.paf
 
 # Real MinKNOW, full experiment
 bin/rawhash2 --live --live-host sequencer01 --live-port 8004 --live-tls \
   --live-tls-cert /opt/ont/minknow/conf/rpc-certs/ca.crt \
-  --live-last-channel 3000 -x fast --r10 -t 32 ref.idx > live.paf
+  --live-last-channel 3000 -x r10large -t 32 ref.idx > live.paf
 ```
 
 ---
@@ -471,18 +469,18 @@ Submits 10 dataset jobs + 1 Icarust sanity check + 1 summary aggregation job.
 
 ### Available datasets
 
-| Key | Organism | Chemistry | Preset |
-|-----|----------|-----------|--------|
-| d1 | SARS-CoV-2 | R9.4 | viral |
-| d2 | E. coli | R9.4 | sensitive |
-| d3 | Yeast | R9.4 | sensitive |
-| d4 | Green algae | R9.4 | sensitive |
-| d5 | Human (NA12878) | R9.4 | fast |
-| d6 | E. coli | R10.4 | sensitive |
-| d7 | S. aureus | R10.4 | sensitive |
-| d8 | Human (HG002) | R10.4.1 | fast |
-| d9 | E. coli | R10.4.1 | sensitive |
-| d10 | D. melanogaster | R10.4.1 | sensitive |
+| Key | Directory | Organism | Chemistry | Preset |
+|-----|-----------|----------|-----------|--------|
+| d1 | `d1_sarscov2_r1041` | SARS-CoV-2 | R10.4.1 (5 kHz) | `r10` |
+| d2 | `d2_saureus_r104` | *S. aureus* | R10.4 (4 kHz) | `r10` |
+| d3 | `d3_ecoli_r104` | *E. coli* | R10.4 (4 kHz) | `r10` |
+| d4 | `d4_ecoli_r1041` | *E. coli* | R10.4.1 (5 kHz) | `r10` |
+| d5 | `d5_scerevisiae_r1041` | *S. cerevisiae* | R10.4.1 (5 kHz) | `r10` |
+| d6 | `d6_arabidopsis_r1041` | *A. thaliana* | R10.4.1 (5 kHz) | `r10` |
+| d7 | `d7_dmelanogaster_r1041` | *D. melanogaster* | R10.4.1 (4 kHz) | `r10` |
+| d8 | `d8_oryza_r1041` | *O. sativa* (Rice) | R10.4.1 (5 kHz) | `r10` |
+| d9 | `d9_mouse_r1041` | *M. musculus* (Mouse) | R10.4.1 (5 kHz) | `r10large` |
+| d10 | `d10_human_hg002_r1041` | *H. sapiens* (HG002) | R10.4.1 (5 kHz) | `r10large` |
 
 ### What validation checks
 
@@ -679,7 +677,7 @@ The script builds RawHash2, creates an R10 index, starts Icarust, runs live mapp
 **Offline baseline (file-based):**
 
 ```bash
-bin/rawhash2 -x sensitive --r10 \
+bin/rawhash2 -x r10 \
   -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
   -d ref.idx -t 16 ref.fa reads.pod5 > offline.paf
 ```
@@ -689,7 +687,7 @@ bin/rawhash2 -x sensitive --r10 \
 ```bash
 bin/rawhash2 --live --live-port 10111 \
   --live-uncalibrated --live-no-sig-filter \
-  -x sensitive --r10 -t 16 ref.idx > live.paf
+  -x r10 -t 16 ref.idx > live.paf
 ```
 
 Both produce PAF output. Key differences:

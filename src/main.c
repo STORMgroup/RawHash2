@@ -237,11 +237,11 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 		apply_r10_persistence(io, mo);
 		io->e = 11;
 		io->w = 2;
-	} else if (strcmp(preset, "r10") == 0 || strcmp(preset, "sensitive") == 0) {
+	} else if (strcmp(preset, "r10") == 0) {
 		apply_r10_persistence(io, mo);
 		io->e = 11;
 		io->w = 2;
-	} else if (strcmp(preset, "r10large") == 0 || strcmp(preset, "r10fast") == 0 || strcmp(preset, "fast") == 0) {
+	} else if (strcmp(preset, "r10large") == 0 || strcmp(preset, "r10fast") == 0) {
 		apply_r10_persistence(io, mo);
 		io->e = 13;
 		io->w = 4;
@@ -442,10 +442,19 @@ int main(int argc, char *argv[])
 	ri_live_opt_init(&live_opt);
 #endif
 
+	const char *user_preset = NULL;
 	while ((c = ketopt(&o, argc, argv, 1, opt_str, long_options)) >= 0) {
 		if (c == 'x') {
+			user_preset = o.arg;
 			if (ri_set_opt(o.arg, &ipt, &opt) < 0) {
-				fprintf(stderr, "[ERROR] unknown preset '%s'\n", o.arg);
+				if (strcmp(o.arg, "sensitive") == 0 || strcmp(o.arg, "fast") == 0 ||
+				    strcmp(o.arg, "viral") == 0 || strcmp(o.arg, "faster") == 0) {
+					fprintf(stderr, "[ERROR] preset '%s' was renamed in RawHash2 v2.5 to avoid R9/R10 ambiguity.\n"
+					                "        For R10.x (default): use '-x r10' (<500 Mb) or '-x r10large' (>=500 Mb).\n"
+					                "        For legacy R9.4:     use '-x r9small', '-x r9', '-x r9large', or '-x r9faster'.\n", o.arg);
+				} else {
+					fprintf(stderr, "[ERROR] unknown preset '%s'\n", o.arg);
+				}
 				return 1;
 			}
 		} else if (c == ':') {
@@ -459,8 +468,27 @@ int main(int argc, char *argv[])
 	o = KETOPT_INIT;
 
 	while ((c = ketopt(&o, argc, argv, 1, opt_str, long_options)) >= 0) {
-		if (c == 363) { // --r10: backward-compat alias for `-x r10`
-			ri_set_opt("r10", &ipt, &opt);
+		if (c == 363) { // --r10: deprecated backward-compat flag; never override an explicit r10* preset
+			if (user_preset && strncmp(user_preset, "r10", 3) == 0) {
+				fprintf(stderr, "[W::%s] --r10 is redundant with '-x %s' and ignored.\n", __func__, user_preset);
+			} else if (!user_preset) {
+				fprintf(stderr, "[W::%s] --r10 is deprecated (R10 is already the default preset '-x r10').\n", __func__);
+			} else if (strcmp(user_preset, "ava") == 0) {
+				fprintf(stderr, "[W::%s] '-x ava --r10' is deprecated; use '-x r10ava'.\n", __func__);
+				ri_set_opt("r10ava", &ipt, &opt);
+			} else if (strcmp(user_preset, "ava-sensitive") == 0) {
+				fprintf(stderr, "[W::%s] '-x ava-sensitive --r10' is deprecated; use '-x r10ava-sensitive'.\n", __func__);
+				ri_set_opt("r10ava-sensitive", &ipt, &opt);
+			} else if (strcmp(user_preset, "ava-viral") == 0) {
+				fprintf(stderr, "[W::%s] '-x ava-viral --r10' is deprecated; use '-x r10ava-viral'.\n", __func__);
+				ri_set_opt("r10ava-viral", &ipt, &opt);
+			} else if (strcmp(user_preset, "ava-large") == 0) {
+				fprintf(stderr, "[W::%s] '-x ava-large --r10' is deprecated; use '-x r10ava-large'.\n", __func__);
+				ri_set_opt("r10ava-large", &ipt, &opt);
+			} else {
+				fprintf(stderr, "[W::%s] --r10 overrides '-x %s' with '-x r10' (prefer '-x r10' or '-x r10large').\n", __func__, user_preset);
+				ri_set_opt("r10", &ipt, &opt);
+			}
 		} else if (c == 374) { // --moves-file: auto-set defaults (user can override in second pass)
 			opt.skip_first_events = 1;
 			ipt.diff = -1; // disable sig-diff filtering: move tables give best accuracy without it
@@ -885,8 +913,8 @@ int main(int argc, char *argv[])
 			fprintf(fp_help, "    -x ava-sensitive   legacy R9.4 sensitive overlapping\n");
 			fprintf(fp_help, "    -x ava-viral       legacy R9.4 viral overlapping\n");
 			fprintf(fp_help, "    -x ava-large       legacy R9.4 large-genome overlapping (>10G)\n");
-			fprintf(fp_help, "    --r10              backward-compat alias for `-x r10`\n");
-			fprintf(fp_help, "    Preset aliases: sensitive -> r10; fast, r10fast -> r10large\n");
+			fprintf(fp_help, "    --r10              deprecated flag (R10 is default; ignored when an r10* preset is set)\n");
+			fprintf(fp_help, "    Preset alias: r10fast -> r10large (legacy names viral/sensitive/fast/faster now error with hints)\n");
 
 			fprintf(fp_help, "\n  Legacy T-Test Signal Segmentation (use with -x r9*, -x r10-ttest, or --seg-method ttest):\n");
 			fprintf(fp_help, "    --seg-method ttest         switch segmentation to Welch's t-test [%s]\n", opt.seg_method == RI_SEG_TTEST ? "active" : "inactive");

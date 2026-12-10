@@ -31,3 +31,11 @@ bash download_d8_oryza_r1041.sh          # D8: O. sativa (R10.4.1, 5 kHz)
 bash download_d9_mouse_r1041.sh          # D9: M. musculus (R10.4.1, 5 kHz)
 bash download_d10_human_hg002_r1041.sh   # D10: H. sapiens HG002 (R10.4.1, 5 kHz)
 ```
+
+## Directory Layout & Basecalling Notes
+
+Each dataset directory (`d1_*`–`d10_*`) uses the following structure:
+* `ref.fa`: Reference genome FASTA.
+* `pod5_files/`: Full selected POD5 set; `small_pod5_files/small.pod5`: 10,000-read subset for fast prototyping/validation.
+* `dorado-<ver>-{sup,hac}/` and `dorado-<ver>-small-{sup,hac}/`: Dorado basecalls (`reads_ref_aligned.bam`, `reads_{sup,hac}.fasta`), minimap2 ground-truth alignments (`minimap2/true_mappings.paf`), move tables (`moves.tsv`), and Remora reference-guided segment boundaries (`peaks_refined.tsv`).
+* **Dorado split reads (`d2`, `d3`, `d7`):** Datasets basecalled with Dorado `2.2.0` (`d1, d4, d5, d6, d8, d9, d10`) use `--disable-read-splitting` (0% split reads). The 4 kHz datasets basecalled with Dorado `0.9.2` (`d2, d3, d7`) contain `0.6%–2.9%` split-read parents; `../scripts/eval_audit.py` automatically detects and excludes split parents via BAM `pi:Z:` tags by default (override with `--include-splits`).

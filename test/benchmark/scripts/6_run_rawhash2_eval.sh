@@ -25,7 +25,7 @@
 #     -p /path/to/pore_model.txt \
 #     -g /data/ecoli/minimap2/true_mappings.paf \
 #     -o /data/ecoli/eval_w3 \
-#     --r10 -e "-w 3" -n rawhash2_w3 -t 8
+#     -x r10 -e "-w 3" -n rawhash2_w3 -t 8
 #
 # Example — compare a new run against the v0 baseline rawhash2 PAF:
 #   bash 6_run_rawhash2_eval.sh \
@@ -35,7 +35,7 @@
 #     -p /path/to/pore_model.txt \
 #     -g /data/ecoli/v0_baseline/rawhash2_baseline.paf \
 #     -o /data/ecoli/eval_w3 \
-#     --r10 -e "-w 3" -n rawhash2_w3 -t 8
+#     -x r10 -e "-w 3" -n rawhash2_w3 -t 8
 
 set -euo pipefail
 
@@ -48,7 +48,7 @@ REF=""
 PORE=""
 COMP_PAF=""
 OUTPUT_DIR=""
-PRESET="sensitive"
+PRESET="r10"
 THREADS=4
 PREFIX="rawhash2_eval"
 R10_FLAG=false
@@ -87,10 +87,10 @@ Required:
   -o PATH   Output directory (will be created if it does not exist)
 
 Optional:
-  -x STR    RawHash2 preset: sensitive | viral (default: ${PRESET})
+  -x STR    RawHash2 preset: r10 | r10large (default: ${PRESET}; legacy R9: r9, r9small, r9large, r9faster)
   -t INT    Number of threads (default: ${THREADS})
   -n STR    Output file prefix (default: ${PREFIX})
-  --r10     Add --r10 flag for R10.4.1 chemistry (default: off for R9.4)
+  --r10     Deprecated legacy flag (R10 is now the default via -x r10 / -x r10large)
   -e STR    Extra RawHash2 parameters, e.g. "-w 3" (default: none)
   -h        Show this help
 
@@ -119,7 +119,7 @@ Example — test -w 3 vs minimap2 ground truth:
     -p /path/to/uncalled_r1041_model_only_means.txt \\
     -g /path/to/minimap2/true_mappings.paf \\
     -o /path/to/eval_w3 \\
-    --r10 -e "-w 3" -n rawhash2_w3 -t 8
+    -x r10 -e "-w 3" -n rawhash2_w3 -t 8
 
 Example — compare -w 3 run against v0 baseline rawhash2 PAF:
   bash $(basename "$0") \\
@@ -129,7 +129,7 @@ Example — compare -w 3 run against v0 baseline rawhash2 PAF:
     -p /path/to/uncalled_r1041_model_only_means.txt \\
     -g /path/to/v0_baseline/rawhash2_baseline.paf \\
     -o /path/to/eval_w3_vs_baseline \\
-    --r10 -e "-w 3" -n rawhash2_w3_vs_baseline -t 8
+    -x r10 -e "-w 3" -n rawhash2_w3_vs_baseline -t 8
 EOF
 }
 

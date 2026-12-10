@@ -1,12 +1,12 @@
 <!-- Repository continuity notice -->
 > [!NOTE]
-> **Active Development & Earlier Versions**
+> **Active Development, Pre-Release Notice & Earlier Versions**
 >
 > RawHash was originally developed at [**CMU-SAFARI/RawHash**](https://github.com/CMU-SAFARI/RawHash) (v1.0 – v2.1):
 >
 > [![CMU-SAFARI/RawHash Stars](https://img.shields.io/github/stars/CMU-SAFARI/RawHash?style=social)](https://github.com/CMU-SAFARI/RawHash) [![CMU-SAFARI/RawHash Forks](https://img.shields.io/github/forks/CMU-SAFARI/RawHash?style=social)](https://github.com/CMU-SAFARI/RawHash/network/members) [![Earlier Releases](https://img.shields.io/github/v/release/CMU-SAFARI/RawHash?label=earlier%20releases&color=blue)](https://github.com/CMU-SAFARI/RawHash/releases)
 >
-> Active development and all new releases (**v2.2+**) now continue here in [**STORMgroup/RawHash2**](https://github.com/STORMgroup/RawHash2).
+> Active development now continues here in [**STORMgroup/RawHash2**](https://github.com/STORMgroup/RawHash2). The latest stable citable release is [**v2.2**](https://github.com/STORMgroup/RawHash2/releases/tag/v2.2) on `main`. This **`rawhash2.5`** branch is a **pre-release** integrating our next-generation R10.x mapping engine developed as part of **RawGate** (manuscript in preparation; do not attribute v2.5 benchmark results to the published RawHash2 v2.1 paper).
 
 <p align="center" width="100%">
   <picture>
@@ -16,40 +16,34 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="https://github.com/STORMgroup/RawHash2/releases"><img alt="Latest Release" src="https://img.shields.io/github/v/release/STORMgroup/RawHash2?label=latest%20release&color=blue"></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/STORMgroup/RawHash2"></a>
+  <a href="https://github.com/STORMgroup/RawHash2/actions/workflows/release.yml"><img alt="Release Build" src="https://img.shields.io/github/actions/workflow/status/STORMgroup/RawHash2/release.yml?label=release%20CI"></a>
+</p>
+
 # RawHash2 Overview
 
-RawHash2 is a hash-based mechanism to map raw nanopore signals to a reference genome in real-time. To achieve this, it 1) generates an index from the reference genome and 2) efficiently and accurately maps the raw signals to the reference genome such that it can match the throughput of nanopore sequencing even when analyzing large genomes (e.g., human genome).
+RawHash2 is a hash-based mechanism to map raw nanopore signals to a reference genome in real time without basecalling. It 1) builds a compact hash-table index from the expected signal of a reference genome and 2) incrementally maps raw nanopore signal chunks to the reference genome fast enough to keep up with real-time sequencing even on mammalian genomes (e.g., mouse and human).
 
-Rawsamble is a mechanism that finds overlaps between raw signals without a reference genome (all-vs-all overlapping). The overlap information is generated in a PAF output and can be used by assemblers such as `miniasm` to construct *de novo* assemblies.
-
-Below figure shows the overview of the steps that RawHash2 takes to find matching regions between a reference genome and a raw nanopore signal.
+Rawsamble is an all-vs-all raw signal overlapping mechanism integrated into RawHash2 that finds overlaps between raw signals without a reference genome. Its PAF output can be passed directly to assemblers such as `miniasm` to construct *de novo* assemblies.
 
 <p align="center" width="100%">
     <img width="50%" src="./gitfigures/overview.png">
 </p>
 
-To efficiently identify similarities between a reference genome and reads, RawHash has two steps, similar to regular read mapping tools, 1) indexing and 2) mapping. The indexing step generates hash values from the expected signal representation of a reference genome and stores them in a hash table. In the mapping step, RawHash generates the hash values from raw signals and queries the hash table generated in the indexing step to find seed matches. To map the raw signal to a reference genome, RawHash performs chaining over the seed matches.
+RawHash2 supports **POD5** (recommended, ONT default), **FAST5**, **SLOW5**, and **BLOW5** signal formats. When the prefix of a read can be confidently mapped in adaptive mode, RawHash2 terminates early and outputs mapping coordinates and diagnostic tags in PAF format (following the [UNCALLED](https://github.com/skovaka/UNCALLED) / [Sigmap](https://github.com/haowenz/sigmap) convention).
 
-RawHash2 can be used to map reads from **FAST5, POD5, SLOW5, or BLOW5** files to a reference genome in sequence format. **POD5 is the recommended format** as it is the current default for Oxford Nanopore sequencers.
+# What is New in v2.5 (Pre-Release, Developed as Part of RawGate)
 
-RawHash performs real-time mapping of nanopore raw signals. When the prefix of reads can be mapped to a reference genome, RawHash will stop mapping and provide the mapping information in PAF format. We follow the similar PAF template used in [UNCALLED](https://github.com/skovaka/UNCALLED) and [Sigmap](https://github.com/haowenz/sigmap) to report the mapping information.
-
-# Recent changes
-
-* **v2.5 (developed as part of RawGate):**
-  * **Next-generation R10.x mapping engine:** TV denoising + 0D persistent extrema, peak/valley mixed-radix quantization, soft boundary-flip probing (`--probe-budget 9`), margin-based reference seed selection, speed-invariant coordinates, dynamic chunk overlap, speed-scaled TV smoothing, and runner-up ratio decision rule.
-  * **Activity-gated robust normalization (`--robust-norm`):** Default on for `-x r10` / `-x r10large`, handling sustained flat stalls, DC drift, and trimmed-span Remora peak normalization.
-  * **Unified presets & tiered CLI help:** `-x r10` (default) and `-x r10large` with legacy R9/t-test presets separated (`--help`, `--help-advanced`, `--help-legacy`).
-  * **POD5 v0.3.49:** Updated POD5 library with shared `libpod5_format.so` default on Linux and relocatable `$ORIGIN/../lib` packaging.
-* **v2.2 release highlights:**
-  * **CMake build system & pure C codebase:** Full CMake support alongside standalone GNU Make; all core source is C99 (compiled as C++11 only when POD5/HDF5/gRPC are enabled).
-  * **External segmentation & low-memory batch loading:** Support for `--peaks-file`, `--events-file`, `--events-pos-file` (chunk-by-chunk mapping of external events), and `--moves-file` (Dorado move tables) with offset-indexed batch loading and arbitrary line length support.
-  * **R10.x presets & homopolymer compression:** Dedicated `-x r10` / `-x r10fast` and `-x r10ava*` presets with `--sig-diff` bucket-level homopolymer compression.
-  * **MinKNOW gRPC real-time streaming (BETA):** Live adaptive sampling via MinKNOW, pod5 replay, or Icarust simulator. See [MinKNOW Integration and Adaptive Sampling](#minknow-integration-and-adaptive-sampling) and [live/LIVE.md](live/LIVE.md).
-  * **RawAlign DTW CIGAR output:** Optional DTW alignment traceback (`--dtw-output-cigar`) alongside DTW chain evaluation.
-  * **Multithreaded SLOW5 I/O & portable release builds:** Batched multithreaded SLOW5 reading, plus `PORTABLE=1` / `-DPORTABLE=ON` for cross-CPU release binaries.
-* **Rawsamble overlapping (published in *Bioinformatics*, 2026):** All-vs-all raw signal overlapping for *de novo* assembly. See [Rawsamble section](#rawsamble-for-overlapping-and-assembly-construction) and citation below.
-* **Adaptive quantization & selective format compilation:** Dynamic bucket sizing and independent toggles for POD5 (default), HDF5/FAST5, and SLOW5/BLOW5. Earlier releases (v1.0, v2.1) remain available under [CMU-SAFARI/RawHash releases](https://github.com/CMU-SAFARI/RawHash/releases).
+* **Next-generation R10.x engine (now the default):**
+  1. **Activity-gated robust block normalization (`--robust-norm`, on by default for R10):** handles sustained flat stalls (`>= 1,000` samples), whole-chunk leading stalls, and long-read DC drift using a single non-stall sample basis.
+  2. **TV denoising + 0D persistent extrema (`--seg-method persistence`):** replaces Welch's t-test segmentation on R10.x with speed-scaled total-variation denoising and persistent peak/valley extraction, with dynamic chunk-boundary carry-over.
+  3. **Peak/valley mixed-radix quantization & margin-robust reference seeding:** reference-side seed selection (`--robust-seeds`) chooses the most edge-robust seed per window, paired with query-side soft boundary-flip probing (`--probe-budget`, default `9`).
+  4. **Speed-invariant coordinates & runner-up ratio decision rule:** handles both 4 kHz and 5 kHz R10.4 / R10.4.1 chemistries without per-run sampling-rate tuning (at 4 kHz, a 4,000-sample chunk spans 1.0 s instead of 0.8 s), and uses the best-vs-runner-up chain score ratio (`--runner-up-ratio`) for adaptive termination.
+* **Unified presets & tiered CLI help:** `-x r10` (default, genomes `< 500 Mb`) and `-x r10large` (genomes `>= 500 Mb`, e.g., mouse/human) share identical query parameters and differ only in `(e, w)`. Legacy R9.4 and R10 t-test presets are clearly separated under `--help-legacy`.
+* **POD5 v0.3.49:** upgraded POD5 integration (shared `libpod5_format.so` default on Linux with relocatable `$ORIGIN/../lib` RPATH packaging; `POD5_STATIC=1` / `-DPOD5_STATIC=ON` optional).
+* **v2.2 foundation included:** CMake + standalone GNU Make builds, pure C99 core, external segmentation (`--peaks-file`, `--events-file`, `--events-pos-file`, `--moves-file`) with offset-indexed batch loading and arbitrary line length, RawAlign DTW CIGAR output, multithreaded SLOW5 I/O, beta MinKNOW gRPC streaming (`--live`), and Rawsamble (*Bioinformatics*, 2026).
 
 # Installation
 
@@ -63,404 +57,250 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 
 > **Compiler notes:**
 > * **POD5 (default):** When POD5 support is enabled, all source files are compiled as C++11 and linked against POD5 v0.3.49. On Linux, RawHash2 links dynamically against `libpod5_format.so` by default (requires glibc 2.28+ / GCC 7+ libstdc++; static linking via `POD5_STATIC=1` or `-DPOD5_STATIC=ON` requires GCC 14+). On macOS, pre-built POD5 v0.3.49 archives are available for **Apple Silicon (`arm64`) only**; Intel macOS (`x86_64`) requires disabling POD5 (`NOPOD5=1` or `-DENABLE_POD5=OFF`).
-> * **Using a non-default compiler or Conda toolchain:** On older Linux clusters, you can pass `CXX=/path/to/g++ CC=/path/to/gcc` (Make) or `-DCMAKE_CXX_COMPILER=/path/to/g++ -DCMAKE_C_COMPILER=/path/to/gcc` (CMake), or install a self-contained toolchain via Conda: `conda create -n rawhash2-build cxx-compiler cmake make zlib`.
+> * **Custom compiler or Conda toolchain:** On older Linux clusters, pass `CXX=/path/to/g++ CC=/path/to/gcc` (Make) or `-DCMAKE_CXX_COMPILER=/path/to/g++ -DCMAKE_C_COMPILER=/path/to/gcc` (CMake), or use Conda: `conda create -n rawhash2-build cxx-compiler cmake make zlib`.
 > * **Pure C99 build (no POD5/HDF5/gRPC):** With `make NOPOD5=1` (or `-DENABLE_POD5=OFF`), RawHash2 compiles as pure C99 with any C99-compatible C compiler (`gcc`, `clang`, etc.), though POD5 input will not be available.
-> * **CPU portability:** Default builds compile with `-march=native` for maximum speed on the build host. If you plan to run the binary across heterogeneous cluster nodes, add `PORTABLE=1` (Make) or `-DPORTABLE=ON` (CMake) to target portable `x86-64-v2` (or override with `MARCH=...` / `-DARCH_FLAG=...`).
+> * **CPU portability:** Default builds compile with `-march=native` for maximum speed on the build host. For heterogeneous clusters or release binaries, add `PORTABLE=1` (Make) or `-DPORTABLE=ON` (CMake) to target portable `x86-64-v2` (or override with `MARCH=...` / `-DARCH_FLAG=...`).
 
 ## Quick Start
 
-* **Option 1: Pre-built release binary or submodule-complete source tarball** (see [GitHub Releases](https://github.com/STORMgroup/RawHash2/releases)):
-  * Download `RawHash2-2.2-Linux-x86_64.tar.gz` (portable pre-built binary + pore models) or `RawHash2-2.2.tar.gz` (source tarball with all submodules bundled; GitHub's auto-generated "Source code" archives do **not** include submodules).
-
-* **Option 2: Build from GitHub (`--recursive` is required to fetch submodules):**
+* **Option 1: Stable release binaries (`v2.2`)** — see [GitHub Releases](https://github.com/STORMgroup/RawHash2/releases) for portable pre-built `Linux-x86_64` and `macOS-arm64` tarballs, or the submodule-complete source tarball (GitHub's auto-generated "Source code" archives do **not** include submodules).
+* **Option 2: Build the `rawhash2.5` pre-release from GitHub (`--recursive` is required for submodules):**
 
 ```bash
-git clone --recursive https://github.com/STORMgroup/RawHash2.git rawhash2
+git clone --recursive -b rawhash2.5 https://github.com/STORMgroup/RawHash2.git rawhash2
 cd rawhash2
-```
 
-* **Recommended: Build with CMake** (see [Prerequisites](#prerequisites) above):
-
-```bash
+# Recommended: CMake
 make cmake
-```
 
-* **Alternative: Build with Make only** (no CMake required, see [Prerequisites](#prerequisites)):
-
-```bash
+# Alternative: GNU Make (no CMake required)
 make
 ```
 
-Both methods produce the binary at `bin/rawhash2`. By default, RawHash2 compiles with **POD5 support only**. To enable HDF5/FAST5 or SLOW5/BLOW5 support, or to build a portable binary (`PORTABLE=1` / `-DPORTABLE=ON`), see the section below.
+Both methods produce `bin/rawhash2` with **POD5 support enabled by default**.
 
-## Compiling with HDF5, SLOW5, and POD5
-
-RawHash2 provides two build systems. The recommended approach is CMake, which provides the most flexibility. The standalone Makefile is an alternative for systems without CMake.
+## Build Options (HDF5, SLOW5, POD5, Debug, Portable)
 
 ### Using CMake (Recommended)
 
-**Default build** (POD5 only):
-
 ```bash
+# Default build (POD5 only, -march=native)
 make cmake
-```
 
-**Enable additional formats:**
+# Portable cross-CPU build (-march=x86-64-v2 on x86_64)
+make cmake CMAKE_OPTS="-DPORTABLE=ON"
 
-```bash
-# Enable all three formats (HDF5, SLOW5, POD5)
+# Enable additional signal formats
 make cmake CMAKE_OPTS="-DENABLE_HDF5=ON -DENABLE_SLOW5=ON"
-
-# Enable only HDF5 and POD5
-make cmake CMAKE_OPTS="-DENABLE_HDF5=ON"
-
-# Enable only SLOW5 and POD5
-make cmake CMAKE_OPTS="-DENABLE_SLOW5=ON"
-
-# Disable POD5, enable HDF5 and SLOW5
-make cmake CMAKE_OPTS="-DENABLE_HDF5=ON -DENABLE_SLOW5=ON -DENABLE_POD5=OFF"
-```
-
-**Debug, profiling, and sanitizer builds:**
-
-```bash
-# Debug build with debug symbols (-O2 -g)
-make cmake CMAKE_OPTS="-DCMAKE_BUILD_TYPE=Debug"
-
-# Enable profiling (-g -fno-omit-frame-pointer -DPROFILERH=1)
-make cmake CMAKE_OPTS="-DENABLE_PROFILING=ON"
-
-# Enable AddressSanitizer
-make cmake CMAKE_OPTS="-DENABLE_ASAN=ON"
-
-# Enable ThreadSanitizer
-make cmake CMAKE_OPTS="-DENABLE_TSAN=ON"
-
-# Combine options
-make cmake CMAKE_OPTS="-DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON -DENABLE_HDF5=ON"
-```
-
-**Or invoke CMake directly** for full control:
-
-```bash
-mkdir build && cd build
-cmake -DENABLE_HDF5=ON -DENABLE_SLOW5=ON ..
-cmake --build . -j4
-cp src/rawhash2 ../bin/
-```
-
-**Use system-installed HDF5** instead of building from submodule:
-
-```bash
 make cmake CMAKE_OPTS="-DENABLE_HDF5=ON -DUSE_SYSTEM_HDF5=ON"
+make cmake CMAKE_OPTS="-DENABLE_POD5=OFF"
+
+# Debug / profiling / sanitizers
+make cmake CMAKE_OPTS="-DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON"
+make cmake CMAKE_OPTS="-DENABLE_PROFILING=ON"
+make cmake CMAKE_OPTS="-DENABLE_TSAN=ON"
 ```
 
 ### Using Make (No CMake Required)
 
-**Default build** (POD5 only):
-
 ```bash
-make
+make                        # Default (POD5 only, -march=native)
+make PORTABLE=1             # Portable (-march=x86-64-v2 on x86_64)
+make NOPOD5=1               # Pure C99 without POD5
+make NOHDF5=0 NOSLOW5=0     # Enable HDF5 and SLOW5 alongside POD5
+make DEBUG=1                # Debug build with AddressSanitizer
+make PROFILE=1              # Profiling build (-DPROFILERH=1)
+make subset                 # Rebuild rawhash2 without rebuilding extern/
 ```
 
-**Disable/enable formats:**
+## MinKNOW Integration and Adaptive Sampling (BETA)
+
+RawHash2 supports real-time adaptive sampling via the MinKNOW gRPC API (`--live`) using three signal sources: a deterministic Python POD5 replay server, the [Icarust](https://github.com/LooseLab/Icarust) simulator, or a real MinKNOW sequencer.
 
 ```bash
-# Disable POD5 (compile with no external signal format libraries)
-make NOPOD5=1
-
-# Enable HDF5 along with POD5
-make NOHDF5=0
-
-# Enable SLOW5 along with POD5
-make NOSLOW5=0
-
-# Enable all formats
-make NOHDF5=0 NOSLOW5=0
-```
-
-**Debug, profiling, and sanitizer builds:**
-
-```bash
-# Debug build with AddressSanitizer (-O2 -fsanitize=address -g)
-make DEBUG=1
-
-# Enable profiling (-g -fno-omit-frame-pointer -DPROFILERH=1)
-make PROFILE=1
-
-# Enable AddressSanitizer without full debug mode
-make asan=1
-
-# Enable ThreadSanitizer
-make tsan=1
-
-# Combine options
-make DEBUG=1 NOHDF5=0
-```
-
-**Rebuild without recompiling external dependencies:**
-
-```bash
-make subset
-```
-
-## MinKNOW Integration and Adaptive Sampling
-
-RawHash2 supports **real-time adaptive sampling** from Oxford Nanopore sequencers via the MinKNOW gRPC API. Signal chunks stream in as reads are being sequenced, RawHash2 maps each chunk incrementally using multi-threaded parallel processing, and mapping decisions (keep or eject) are sent back to the sequencer.
-
-Three signal sources are supported — all use the same `--live` interface:
-
-| Mode | Signal source | Use case |
-|------|--------------|----------|
-| **Pod5 replay** | Python replay server replays a real pod5 file over gRPC | Deterministic validation and benchmarking |
-| **Icarust** | [Icarust](https://github.com/LooseLab/Icarust) synthesizes signal from a reference | Integration testing with simulated hardware |
-| **Real MinKNOW** | Physical nanopore sequencer | Production adaptive sampling |
-
-### Building with gRPC support
-
-```bash
-# 1. Install dependencies (Linux via conda)
+# 1. Install dependencies (Linux via conda; macOS: brew install grpc cmake)
 conda create -n rawhash2-live cmake make cxx-compiler grpcio grpcio-tools libgrpc protobuf
 conda activate rawhash2-live
 
-# macOS alternative: brew install grpc cmake
-
-# 2. Build
+# 2. Build with gRPC support
 make cmake CMAKE_OPTS="-DENABLE_GRPC=ON"
-```
 
-### Quick start: pod5 replay
-
-```bash
-# Terminal 1: Start replay server
+# 3. Quick start with POD5 replay (Terminal 1)
 pip install grpcio grpcio-tools pod5
-python3 pod5_replay_server.py --pod5 reads.pod5 --port 10111 --mode uncalibrated
+python3 live/pod5_replay_server.py --pod5 test/data/d1_sarscov2_r1041/small_pod5_files/small.pod5 --port 10111 --mode uncalibrated
 
-# Terminal 2: Index (one-time) + map live
-bin/rawhash2 -x viral -p extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model \
-  -d ref.idx ref.fa
-bin/rawhash2 --live --live-port 10111 --live-uncalibrated -x viral -t 16 ref.idx > live.paf
+# 4. Index + map live (Terminal 2)
+bin/rawhash2 -x r10 -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt -d ref.ind test/data/d1_sarscov2_r1041/ref.fa
+bin/rawhash2 --live --live-port 10111 --live-uncalibrated -x r10 -t 16 ref.ind > live.paf
 ```
 
-### Quick start: real MinKNOW
-
-```bash
-bin/rawhash2 --live \
-  --live-host sequencer01 --live-port 8004 \
-  --live-tls --live-tls-cert /opt/ont/minknow/conf/rpc-certs/ca.crt \
-  --live-last-channel 512 \
-  -x r10fast -t 16 ref.idx > live.paf
-```
-
-For the complete guide covering all three modes, installation, configuration, validation, threading architecture, and troubleshooting, see **[live/LIVE.md](live/LIVE.md)**.
+For real MinKNOW (with TLS) and full architecture, validation, and troubleshooting details, see **[live/LIVE.md](live/LIVE.md)**.
 
 # Usage
 
-## Getting help
+## Getting Help (Tiered CLI Help)
 
 ```bash
-rawhash2 -h   # print full usage and options
+rawhash2 -h                # Standard usage, R10.x presets, and common parameters
+rawhash2 --help-advanced   # Probing, chaining, normalization, external segmentation, debug flags
+rawhash2 --help-legacy     # Legacy R9.4 presets, R10 t-test presets, and t-test detector options
+rawhash2 --help-all        # Print all options together
 ```
 
-## Indexing
+## Presets at a Glance
 
-Indexing is similar to minimap2's usage. Pore models are located under `./extern`. You can jump directly to mapping (the index is built on-the-fly), but pre-building is recommended for real-time applications.
+RawHash2 v2.5 defaults to **`-x r10`** (no `-x` flag required for R10.x genomes `< 500 Mb`). Use **`-x r10large`** for genomes `>= 500 Mb` (e.g., mouse, human).
+
+| Preset | Use Case | Key Settings |
+|---|---|---|
+| **`r10`** *(default)* | R10.4 / R10.4.1 genomes `< 500 Mb` (viral, bacterial, yeast, fly, plants) | `k=9, e=11, w=2`, persistence, `--probe-budget 9`, `--robust-norm` |
+| **`r10large`** *(alias: `r10fast`)* | R10.4 / R10.4.1 large genomes `>= 500 Mb` (e.g., mouse, human) | `k=9, e=13, w=4` (same query parameters as `r10`) |
+| **`r10ava` / `r10ava-sensitive` / `r10ava-viral` / `r10ava-large`** | R10.x all-vs-all overlapping (Rawsamble) | Signal-target R10 overlapping presets |
+
+**Sensitivity / speed dial (`--probe-budget`):** Both `-x r10` and `-x r10large` default to `--probe-budget 9` (boundary-flip soft probes per query seed). Lowering toward `0` increases speed; raising to `11–13` slightly improves short-read recall at higher CPU cost.
+
+> **Legacy R9.4 & R10 t-test presets (`--help-legacy`):**
+> * Legacy R9.4 presets are explicitly named **`r9small`** (viral), **`r9`** (`< 500 Mb`), **`r9large`** (`500 Mb–5 Gb`), **`r9faster`** (`> 5 Gb`), and **`ava`** / **`ava-sensitive`** / **`ava-viral`** / **`ava-large`**.
+> * Legacy R10 t-test presets are **`r10-ttest`** and **`r10large-ttest`**.
+> * Old ambiguous names (`viral`, `sensitive`, `fast`, `faster`) now error with migration hints so legacy R9 scripts cannot silently build an R10 index. The deprecated `--r10` flag is ignored (with a warning) when an explicit `r10*` preset is specified.
+
+## Indexing and Mapping
+
+Pre-building the index (`-d ref.ind`) is strongly recommended for real-time applications. Use the 9-mer R10.4.1 pore model at `extern/local_kmer_models/uncalled_r1041_model_only_means.txt`:
 
 ```bash
-# R9.4 indexing
-rawhash2 -d ref.ind \
-  -p extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model \
-  -t 32 ref.fasta
+# Standard R10.x genome (< 500 Mb): -x r10 (default)
+rawhash2 -x r10 -t 32 -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
+  -d ref.ind test/data/d4_ecoli_r1041/ref.fa
+rawhash2 -x r10 -t 32 -o mapping.paf ref.ind test/data/d4_ecoli_r1041/pod5_files/
 
-# R10.4.1 indexing (different pore model; pick the chemistry preset)
-rawhash2 -d ref.ind \
-  -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
-  -x r10 -t 32 ref.fasta
+# Large / mammalian R10.x genome (>= 500 Mb, e.g., mouse or human): -x r10large
+rawhash2 -x r10large -t 32 -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
+  -d human.ind test/data/d10_human_hg002_r1041/ref.fa
+rawhash2 -x r10large -t 32 -o mapping.paf human.ind test/data/d10_human_hg002_r1041/pod5_files/
+
+# Full-signal (non-adaptive) mapping: map entire reads instead of stopping early
+rawhash2 -x r10 --disable-adaptive -t 32 -o mapping_full.paf ref.ind test/data/d4_ecoli_r1041/pod5_files/
+
+# Legacy R9.4 mapping (6-mer pore model)
+rawhash2 -x r9 -t 32 -p extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model \
+  -d ref_r9.ind ref.fa
+rawhash2 -x r9 -t 32 -o mapping_r9.paf ref_r9.ind fast5_files/
 ```
 
-> **Note on R10 chemistry:** Use `-x r10` for non-human R10 references and `-x r10fast` for human R10 references (these subsume the chemistry knobs that the legacy `--r10` flag set on top of mapping presets — see [Mapping](#mapping) below). The `--r10` flag is still accepted as a backward-compat alias for `-x r10`.
+Inputs can be directories of signal files (POD5, FAST5, SLOW5, BLOW5), individual files, or glob patterns. For large datasets (thousands of files), pass directories rather than individual file paths.
 
-## Mapping
+## Real-Time Throughput Reference (10k-Read Small Benchmarks, Zen CPU)
 
-Inputs can be directories of signal files (FAST5, POD5, SLOW5, BLOW5), individual files, or glob patterns. When there are many files (thousands+), pass directories rather than individual files. Use `-o mapping.paf` to write output to a file, or redirect stdout.
+Throughput is measured as CPU ms per 4,000-sample chunk (`800 ms` at 5 kHz; `1,000 ms` at 4 kHz):
 
-**Mapping presets:**
+| Genome & Preset | Genome Size | CPU ms / chunk | Channels / Core | Cores for 512 Channels |
+|---|---:|---:|---:|---:|
+| *A. thaliana* (`d6`), `-x r10` | 120 Mb | 13.62 ms | 59 | 9 |
+| *D. melanogaster* (`d7`, 4 kHz), `-x r10` | 144 Mb | 19.56 ms | 51 | 10 |
+| *O. sativa* Rice (`d8`), `-x r10` | 386 Mb | 42.75 ms | 19 | 27 |
+| *O. sativa* Rice (`d8`), `-x r10large` | 386 Mb | 2.00 ms | 400 | 2 |
+| *H. sapiens* HG002 (`d10`), `-x r10large` | 3.12 Gb | 9.60 ms | 83 | 7 |
 
-R9.4 mapping presets (use the R9.4 pore model):
+*(Numbers above are from the 10k-read small validation sets on branch `rawhash2.5`; full-dataset `d1`–`d10` evaluation is upcoming.)*
 
-| Preset | Use case | Flag |
-|--------|----------|------|
-| `viral` | Viral genomes | `-x viral` |
-| `sensitive` | Small-medium genomes (<500M) | `-x sensitive` |
-| `fast` | Large genomes (500M-5G) | `-x fast` |
-| `faster` | Very large metagenomes (>10G), uses minimizer seeding | `-x faster` |
+## PAF Output Format & Custom Tags
 
-R10.x mapping presets (use the R10 pore model). These bundle the chemistry knobs (k-mer size, segmentation thresholds, sample rate, etc.) with a sensitive- or fast-shape quantization tuned for the typical reference size in each case, so you do not need to pass `--r10` separately.
+RawHash2 outputs standard 12-column PAF records (using `*` for unmapped reads) followed by diagnostic tags:
 
-| Preset | Use case | Flag |
-|--------|----------|------|
-| `r10`     | R10 chemistry, sensitive-shape quantization (non-human R10 references) | `-x r10`     |
-| `r10fast` | R10 chemistry, fast-shape quantization tuned for human R10 references  | `-x r10fast` |
-
-> **Backward compatibility:** the `--r10` flag is preserved as an alias for `-x r10`. Note that `-x fast --r10` now resolves to `-x r10` (sensitive shape) — for the d8-style human-R10 settings use `-x r10fast` explicitly.
-
-**Examples:**
-
-```bash
-# R9.4, viral preset
-rawhash2 -t 32 -x viral ref.ind test/data/d1_sars-cov-2_r94/fast5_files > mapping.paf
-
-# R10.4 / R10.4.1 non-human (e.g., d6, d7, d9, d10): -x r10
-rawhash2 -t 32 -x r10 ref.ind test/data/d6_ecoli_r104/fast5_files > mapping.paf
-
-# R10.4.1 human (e.g., d8): -x r10fast
-rawhash2 -t 32 -x r10fast ref.ind test/data/d8_human_hg002_r1041/pod5_files > mapping.paf
-```
-
-The output is in a modified PAF format used by [Uncalled](https://github.com/skovaka/UNCALLED).
+| Tag | Type | Meaning |
+|---|---|---|
+| `mt:f` | float | Per-read mapping wall time (ms) |
+| `ci:i` | int | Decision chunk index (1-based; total chunks processed if unmapped) |
+| `sl:i` | int | Total raw samples processed for this read |
+| `cm:i` | int | Number of anchors in the best chain |
+| `nc:i` | int | Number of candidate chains |
+| `s1:i` | int | Best chain chaining score |
+| `s2:i` | int | Best overlapping runner-up chain score |
+| `sm:f` | float | Mean chaining score across candidate chains |
+| `ur:f` | float | Unique-seed ratio (`1 - rep_len / qlen`, computed on tier-0 seeds only) |
+| `rr:i` | int | Number of adaptive normalization regime resets (`--robust-norm`) |
+| `sc:i` | int | Number of whole stall chunks skipped (`--robust-norm`) |
+| `alns:f` / `aln:s` | float / string | DTW alignment score and CIGAR string (when `--dtw-output-cigar` is enabled) |
 
 # Functionalities
 
-RawHash2 provides several key functionalities beyond basic read mapping. This section describes each feature and how to enable it.
-
-## R10.4.1 Support
-
-RawHash2 supports R10.4.1 (and R10 in general) nanopore data. R10 uses 9-mer pore models (vs 6-mer for R9.4) and different device parameters (e.g., different sampling rate). Pick the right preset for your reference, and pair it with the R10 pore model:
-
-- `-x r10` — R10 chemistry, sensitive-shape quantization. Use for non-human R10 references (e.g., bacterial, fungal, small eukaryotic).
-- `-x r10fast` — R10 chemistry, fast-shape quantization tuned for human R10 references.
-
-Both presets imply the chemistry settings; you do not need to also pass `--r10`. The legacy `--r10` flag is still accepted as a backward-compat alias for `-x r10`. See the [Indexing](#indexing) and [Mapping](#mapping) sections for examples.
-
 ## Signal Alignment (RawAlign)
 
-RawHash2 integrates DTW-based signal alignment as proposed in [RawAlign](https://doi.org/10.1109/ACCESS.2024.3520669). This refines mapping accuracy by aligning the raw signal against the reference signal using Dynamic Time Warping.
-
-To use signal alignment, the index must be built with `--store-sig` to store reference signal values:
+RawHash2 integrates DTW-based signal alignment ([RawAlign](https://doi.org/10.1109/ACCESS.2024.3520669)). Build the index with `--store-sig`, then enable chain evaluation and optional CIGAR output:
 
 ```bash
-# Build index with reference signal stored
-rawhash2 -d ref.ind -p pore_model.txt --store-sig -t 32 ref.fasta
-
-# Map with DTW-based chain evaluation and CIGAR output
+rawhash2 -d ref.ind -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt --store-sig -t 32 ref.fa
 rawhash2 -t 32 --dtw-evaluate-chains --dtw-output-cigar ref.ind pod5_files/ > mapping.paf
 ```
 
-DTW options control the alignment behavior:
-- `--dtw-border-constraint`: alignment scope (`global`, `sparse`, or `local`; default: `sparse`)
-- `--dtw-fill-method`: matrix computation (`full` or `banded[=FRAC]`; default: `banded`)
-- `--dtw-match-bonus`: match score bonus (default: 0.4)
-- `--dtw-min-score`: minimum DTW score to report a mapping (default: 20.0)
+Key options: `--dtw-border-constraint` (`global`, `sparse`, `local`; default `sparse`), `--dtw-fill-method` (`full` or `banded[=FRAC]`; default `banded`), `--dtw-match-bonus` (`0.4`), `--dtw-min-score` (`20.0`).
 
-## External Segmentation
+## External & Reference-Guided Segmentation
 
-By default, RawHash2 uses a built-in t-test peak detector to segment raw signal into events. You can instead provide pre-computed segmentation data using one of three mutually exclusive options:
+By default in v2.5, RawHash2 segments raw signal via **TV denoising + 0D persistent extrema** (`--seg-method persistence`; legacy Welch's t-test is available via `--seg-method ttest`). You can alternatively supply pre-computed or reference-guided segmentation (e.g., Dorado move tables or Remora-refined peaks):
 
-| Option | Input format (tab-separated, one line per read) | Use case |
-|--------|------------------------------------------------|----------|
-| `--peaks-file` | `read_id  peak1 peak2 ... peakN` | Pre-computed segment boundaries |
-| `--events-file` | `read_id  ev1 ev2 ... evN` | Pre-computed event-level values |
-| `--events-pos-file` | `read_id  pos1 pos2 ... posN` | End sample position per event in `--events-file` (maps chunk by chunk) |
-| `--moves-file` | `read_id  mv:B:c,STRIDE,0,1,...  ts:i:OFFSET` | Dorado move tables (neural-network segmentation) |
+| Option | Input Format (tab-separated, one line per read) | Use Case |
+|---|---|---|
+| `--peaks-file` | `read_id  peak1 peak2 ... peakN` | Pre-computed or Remora reference-guided segment boundaries (applies trimmed-span robust normalization) |
+| `--events-file` | `read_id  ev1 ev2 ... evN` | Pre-computed normalized event values |
+| `--events-pos-file` | `read_id  pos1 pos2 ... posN` | End sample position per event in `--events-file` (enables chunk-by-chunk adaptive mapping) |
+| `--moves-file` | `read_id  mv:B:c,STRIDE,0,1,...  ts:i:OFFSET` | Dorado move tables |
 
-By default, external files are offset-indexed and loaded per batch for bounded memory usage (pass `--no-index-ext-data` to load the full file into RAM upfront).
-
-**Extract move tables from a dorado BAM:**
+When querying a v2.5 persistence index (`-x r10` / `-x r10large`), external peaks/moves/events automatically pass through persistent extrema extraction to match the index encoding. By default, external files are offset-indexed and loaded per batch for bounded RAM (pass `--no-index-ext-data` to load fully into RAM upfront).
 
 ```bash
-# Use the provided helper script (requires samtools)
+# Extract move tables from a Dorado BAM (requires samtools)
 test/scripts/extract_moves_from_bam.sh reads_dorado.bam > moves.tsv
 
-# Then map with dorado's segmentation
-rawhash2 --moves-file moves.tsv -p pore_model.txt -d ref.ind ref.fasta pod5_files/
+# Map with Dorado moves or Remora-refined peaks (reference-guided segmentation)
+rawhash2 -x r10 --disable-adaptive --peaks-file peaks_refined.tsv -t 32 ref.ind pod5_files/ > mapping_peaks.paf
 ```
 
-The `--min-seg-length` and `--max-seg-length` parameters control the minimum and maximum allowed segment lengths (in samples), regardless of which segmentation method is used. The `--sig-diff INT` parameter performs homopolymer compression on quantized event values: consecutive events whose quantized bucket indices differ by at most INT are skipped. The default is `--sig-diff 0` (skip only exact same-bucket events). Pass `--sig-diff -1` to disable the filter entirely (auto-set to `-1` when `--moves-file` or `--peaks-file` is used). A similar homopolymer-compression strategy is used in Sigmap and Sigmoni.
-
 ## Sequence Until (Real-Time Abundance Estimation)
-
-Sequence Until provides real-time abundance estimation during sequencing. It periodically estimates the composition of the sequenced sample and can be used to determine when sufficient data has been collected.
 
 ```bash
 rawhash2 -t 32 --sequence-until ref.ind pod5_files/ > mapping.paf
 ```
 
-Key parameters:
-- `--threshold`: outlier distance threshold (default: 1.5)
-- `--n-samples`: number of previous estimations to compare (default: 5)
-- `--test-frequency`: re-estimate every N reads (default: 500)
-- `--min-reads`: minimum reads before first estimate (default: 500)
+Key parameters: `--threshold` (`1.5`), `--n-samples` (`5`), `--test-frequency` (`500`), `--min-reads` (`500`).
 
-## Contamination Analysis
+## Rawsamble (All-vs-All Overlapping for *De Novo* Assembly)
 
-The `--depletion` flag provides a high-precision mode suitable for contamination detection and abundance analysis. It adjusts internal parameters to prioritize precision over recall.
+Rawsamble builds an index directly from raw signals and finds all-vs-all overlaps without a reference genome:
 
 ```bash
-rawhash2 -t 32 -x sensitive --depletion ref.ind pod5_files/ > mapping.paf
+# R10.x indexing + all-vs-all overlapping
+rawhash2 -x r10ava -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
+  -d ava.ind -t 32 test/data/d4_ecoli_r1041/pod5_files/
+rawhash2 -x r10ava -t 32 ava.ind test/data/d4_ecoli_r1041/pod5_files/ > ava.paf
 ```
 
-## Rawsamble (for overlapping and assembly construction)
+R10.x overlap presets: `r10ava`, `r10ava-sensitive`, `r10ava-viral`, `r10ava-large` (legacy R9.4 presets: `ava`, `ava-sensitive`, `ava-viral`, `ava-large`).
 
-Rawsamble performs all-vs-all raw signal overlapping for *de novo* assembly. Build an index from signals, then overlap:
+## Troubleshooting
 
-```bash
-# Index
-rawhash2 -x ava -p extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model \
-  -d ava.ind -t 32 test/data/d3_yeast_r94/fast5_files/
+* **macOS Gatekeeper on downloaded release binaries:** If macOS blocks a browser-downloaded release tarball, clear the quarantine attribute once:
+  ```bash
+  xattr -dr com.apple.quarantine RawHash2-2.2-macOS-arm64/
+  ```
+* **FAST5 VBZ compression (when HDF5 is enabled):** Install `ont_vbz_hdf_plugin` (`conda install ont_vbz_hdf_plugin`) or set `export HDF5_PLUGIN_PATH=/path/to/hdf5/plugins/lib`.
+* **Preset matching:** Indexing and mapping should use the same preset family (`-x r10` or `-x r10large`).
 
-# Overlap
-rawhash2 -x ava -t 32 ava.ind test/data/d3_yeast_r94/fast5_files/ > ava.paf
-```
+# Reproducing the Results
 
-**Rawsamble presets:**
-
-R9.4 overlap presets (use the R9.4 pore model):
-
-| Preset | Use case |
-|--------|----------|
-| `ava` | All-vs-all overlapping (default) |
-| `ava-sensitive` | More sensitive; may produce longer unitigs in downstream assembly |
-| `ava-viral` | Very small genomes (e.g., viral) |
-| `ava-large` | Large genomes (>10Gb) |
-
-R10.x overlap presets (use the R10 pore model). Same shape as the R9.4 family above, with R10 chemistry and an R10-tuned quantizer baked in:
-
-| Preset | Use case |
-|--------|----------|
-| `r10ava`           | All-vs-all R10 overlapping |
-| `r10ava-sensitive` | More sensitive R10 overlapping |
-| `r10ava-viral`     | Very small R10 genomes |
-| `r10ava-large`     | Large R10 genomes (>10Gb) |
-
-The legacy form `-x ava --r10` still works and resolves to `-x r10ava`.
-
-## Potential issues you may encounter during mapping
-
-It is possible that your reads in fast5 files are compressed with the [VBZ compression](https://github.com/nanoporetech/vbz_compression) from Nanopore. Then you have to download the proper HDF5 plugin from [here](https://github.com/nanoporetech/vbz_compression/releases) and make sure it can be found by your HDF5 library:
-
-```bash
-export HDF5_PLUGIN_PATH=/path/to/hdf5/plugins/lib
-```
-
-If you have conda you can simply install the following package (`ont_vbz_hdf_plugin`) in your environment and use rawhash2 while the environment is active:
-
-```bash
-conda install ont_vbz_hdf_plugin
-```
-# Reproducing the results
-
-Please follow the instructions in the [README](test/README.md) file in [test](./test/).
+See **[test/README.md](test/README.md)** for prerequisites, the 10-dataset R10.x benchmark suite ([test/data/README.md](test/data/README.md)), evaluation scripts ([test/evaluation/README.md](test/evaluation/README.md)), and the modular Dorado/Remora/RawHash2 benchmarking scripts ([test/benchmark/README.md](test/benchmark/README.md)).
 
 # Upcoming Features
 
 * Policy-based adaptive sampling decisions (target vs. non-target classification, abundance thresholds).
 * Sequence Until + live mode integration for real-time abundance monitoring.
-* Ability to specify even/odd channels to eject the reads only from these specified channels.
-* Please create issues if you want to see more features that can make RawHash2 easily integratable with nanopore sequencers for any use case.
+* Channel-subset ejection controls (e.g., even/odd channels).
+* Full-dataset `d1`–`d10` R10.x evaluation benchmarks for v2.5 / RawGate.
 
 # Citing RawHash, RawHash2, Rawsamble, and RawAlign
 
-If you use RawHash (or RawHash2) in your work, please consider citing the following papers:
+If you use RawHash or RawHash2 in your work, please cite:
 
 ```bibtex
 @article{firtina_rawhash_2023,
@@ -492,7 +332,7 @@ If you use RawHash (or RawHash2) in your work, please consider citing the follow
 }
 ```
 
-If you use Rawsamble (i.e., all-vs-all overlapping functionality integrated in RawHash2) please consider citing the following work along with RawHash and RawHash2: 
+If you use Rawsamble (all-vs-all overlapping integrated in RawHash2), please also cite:
 
 ```bibtex
 @article{firtina2026rawsamble,
@@ -506,14 +346,14 @@ If you use Rawsamble (i.e., all-vs-all overlapping functionality integrated in R
 }
 ```
 
-If you use RawAlign (i.e., the alignment functionality integrated in RawHash2) please consider citing the following work along with RawHash and RawHash2: 
+If you use RawAlign (DTW signal alignment integrated in RawHash2), please also cite:
 
 ```bibtex
 @article{lindegger_rawalign_2024,
 	title = {{RawAlign}: {Accurate, Fast, and Scalable Raw Nanopore Signal Mapping via Combining Seeding and Alignment}},
-  	author = {Lindegger, Joël and Firtina, Can and Ghiasi, Nika Mansouri and Sadrosadati, Mohammad and Alser, Mohammed and Mutlu, Onur},
-  	journal = {IEEE Access},
-  	year = {2024},
+	author = {Lindegger, Joël and Firtina, Can and Ghiasi, Nika Mansouri and Sadrosadati, Mohammad and Alser, Mohammed and Mutlu, Onur},
+	journal = {IEEE Access},
+	year = {2024},
 	month = dec,
 	doi = {10.1109/ACCESS.2024.3520669},
 	url = {https://doi.org/10.1109/ACCESS.2024.3520669},
@@ -524,4 +364,4 @@ If you use RawAlign (i.e., the alignment functionality integrated in RawHash2) p
 
 The RawHash2 v2.5 R10.x mapping, seeding, and robust normalization improvements were developed as part of **RawGate** (manuscript in preparation).
 
-RawHash2 uses [klib](https://github.com/attractivechaos/klib), some code snippets from [Minimap2](https://github.com/lh3/minimap2) (e.g., pipelining, hash table usage, DP and RMQ-based chaining) and the R9.4 segmentation parameters from [Sigmap](https://github.com/haowenz/sigmap). RawHash2 uses the DTW integration as proposed in RawAlign (please see the citation details above).
+RawHash2 uses [klib](https://github.com/attractivechaos/klib), code snippets from [Minimap2](https://github.com/lh3/minimap2) (pipelining, hash table usage, DP and RMQ chaining), and legacy R9.4 segmentation parameters from [Sigmap](https://github.com/haowenz/sigmap). DTW alignment follows RawAlign (see citation above).

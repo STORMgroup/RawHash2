@@ -127,7 +127,7 @@ The examples below use E. coli R10.4.1 data as an example.
 ```bash
 # Adjust these to match your installation
 RH2=/path/to/rawhash2
-DORADO=/path/to/dorado-1.4.0/bin/dorado
+DORADO=/path/to/dorado-2.2.0/bin/dorado
 PORE_R10=/path/to/rawhash2/extern/local_kmer_models/uncalled_r1041_model_only_means.txt
 
 DATA=/path/to/your/data
@@ -203,7 +203,7 @@ bash ${SCRIPTS}/3_run_dorado.sh \
   -m dna_r10.4.1_e8.2_400bps_sup@v5.2.0 \
   -r ${DATA}/ref.fa \
   -i ${DATA}/small_pod5_files \
-  -o ${DATA}/dorado-1.4.0-small-sup \
+  -o ${DATA}/dorado-2.2.0-small-sup \
   -t 16
 
 # R9.4.1 (dorado 0.9.2):
@@ -240,13 +240,13 @@ Map the basecalled reads to the reference with minimap2. This produces the
 If you used reference-aligned basecalling (step 3 with `-r`), extract FASTA
 from the aligned BAM first:
 ```bash
-samtools fasta ${DATA}/dorado-1.4.0-small-sup/reads.bam > ${DATA}/dorado-1.4.0-small-sup/reads.fasta
+samtools fasta ${DATA}/dorado-2.2.0-small-sup/reads.bam > ${DATA}/dorado-2.2.0-small-sup/reads.fasta
 ```
 
 Then run minimap2:
 ```bash
 bash ${SCRIPTS}/4_run_minimap2.sh \
-  -i ${DATA}/dorado-1.4.0-small-sup/reads.fasta \
+  -i ${DATA}/dorado-2.2.0-small-sup/reads.fasta \
   -r ${DATA}/ref.fa \
   -o ${DATA}/minimap2_small \
   -t 8
@@ -270,7 +270,7 @@ bash ${SCRIPTS}/5_run_rawhash2_baseline.sh \
   -p ${PORE_R10} \
   -g ${DATA}/minimap2_small/true_mappings.paf \
   -o ${DATA}/v0_baseline \
-  --r10 -t 8
+  -x r10 -t 8
 ```
 
 **R9.4.1:**
@@ -340,12 +340,12 @@ bash ${SCRIPTS}/6_run_rawhash2_eval.sh \
   -p ${PORE_R10} \
   -g ${DATA}/minimap2_small/true_mappings.paf \
   -o ${DATA}/eval_w3 \
-  --r10 -e "-w 3" -n rawhash2_w3 -t 8
+  -x r10 -e "-w 3" -n rawhash2_w3 -t 8
 ```
 
 > **Comparing against baseline:** Use `-g ${DATA}/v0_baseline/rawhash2_baseline.paf` instead of the minimap2 PAF to see which reads are classified differently relative to your v0 baseline.
 
-**Example B — test a different preset (viral):**
+**Example B — test a different preset (`r10large`):**
 ```bash
 bash ${SCRIPTS}/6_run_rawhash2_eval.sh \
   -b ${RH2} \
@@ -353,8 +353,8 @@ bash ${SCRIPTS}/6_run_rawhash2_eval.sh \
   -r ${DATA}/ref.fa \
   -p ${PORE_R10} \
   -g ${DATA}/minimap2_small/true_mappings.paf \
-  -o ${DATA}/eval_viral \
-  --r10 -x viral -n rawhash2_viral -t 8
+  -o ${DATA}/eval_r10large \
+  -x r10large -n rawhash2_r10large -t 8
 ```
 
 ---
@@ -373,7 +373,7 @@ or segmentation parameters — not indexing parameters.
 | Segmentation params (`--seg-window-length*`, `--seg-threshold*`, ...) | **6.1** | Index unchanged |
 | Device params (`--bp-per-sec`, `--sample-rate`, `--chunk-size`) | **6.1** | Index unchanged |
 | External files (`--peaks-file`, `--events-file`, `--moves-file`) | **6.1** | Index unchanged |
-| Indexing params (`-w`, `-k`, `-e`, `-q`, `--sig-diff`, `-x preset`, `--r10`) | **6** | Must rebuild index |
+| Indexing params (`-w`, `-k`, `-e`, `-q`, `--sig-diff`, `-x preset`, `-x r10`) | **6** | Must rebuild index |
 | Different pore model (`-p`) | **6** | Must rebuild index |
 
 **Example A — test --min-anchors 5, reuse v0 baseline index:**
@@ -384,7 +384,7 @@ bash ${SCRIPTS}/6.1_run_rawhash2_eval_noindex.sh \
   -I ${DATA}/v0_baseline/rawhash2_baseline.ind \
   -g ${DATA}/minimap2_small/true_mappings.paf \
   -o ${DATA}/eval_min_anchors_5 \
-  -x sensitive --r10 \
+  -x r10 \
   -e "--min-anchors 5" -n rawhash2_min_anchors_5 -t 8
 ```
 
@@ -396,11 +396,11 @@ bash ${SCRIPTS}/6.1_run_rawhash2_eval_noindex.sh \
   -I ${DATA}/v0_baseline/rawhash2_baseline.ind \
   -g ${DATA}/v0_baseline/rawhash2_baseline.paf \
   -o ${DATA}/eval_min_anchors_5_vs_v0 \
-  -x sensitive --r10 \
+  -x r10 \
   -e "--min-anchors 5" -n rawhash2_min_anchors_5_vs_v0 -t 8
 ```
 
-> **Note:** The `-x` preset and `--r10` flag passed to script 6.1 must match
+> **Note:** The `-x` preset and `-x r10` flag passed to script 6.1 must match
 > what was used when building the index. They are needed for the mapping step
 > but do not trigger re-indexing.
 
@@ -420,10 +420,10 @@ mapping refinement. This produces sample-level segmentation boundaries
 ```bash
 bash ${SCRIPTS}/7_refine_moves_remora.sh \
   -r -q 20 \
-  -b ${DATA}/dorado-1.4.0-small-sup/reads.bam \
+  -b ${DATA}/dorado-2.2.0-small-sup/reads.bam \
   -p ${DATA}/small_pod5_files \
   -l ${PORE_R10} \
-  -o ${DATA}/dorado-1.4.0-small-sup
+  -o ${DATA}/dorado-2.2.0-small-sup
 ```
 
 The `-r` flag enables reference-anchored refinement (`ref_to_signal`), which
@@ -448,7 +448,7 @@ bash ${SCRIPTS}/6_run_rawhash2_eval.sh \
   -p ${PORE_R10} \
   -g ${DATA}/minimap2_small/true_mappings.paf \
   -o ${DATA}/eval_peaks_refined \
-  --r10 -e "--peaks-file ${DATA}/dorado-1.4.0-small-sup/peaks_refined.tsv" \
+  -x r10 -e "--peaks-file ${DATA}/dorado-2.2.0-small-sup/peaks_refined.tsv" \
   -n rh2_v2_peaks_sup -t 8
 ```
 
@@ -488,8 +488,8 @@ bash scripts/5_run_rawhash2_baseline.sh -h
 
 | Chemistry | Dorado version | Dorado SUP model | Dorado HAC model | RawHash2 pore model | RawHash2 flag |
 |-----------|---------------|------------------|------------------|---------------------|---------------|
-| R10.4.1 (new) | 1.4.0    | `dna_r10.4.1_e8.2_400bps_sup@v5.2.0` | `hac` | `extern/local_kmer_models/uncalled_r1041_model_only_means.txt` | `--r10` |
-| R10.4.1 (old) | 0.9.2    | `dna_r10.4.1_e8.2_400bps_sup@v4.1.0` | `dna_r10.4.1_e8.2_400bps_hac@v4.1.0` | same as above | `--r10` |
+| R10.4.1 (5 kHz) | 2.2.0    | `dna_r10.4.1_e8.2_400bps_sup@v5.2.0` | `dna_r10.4.1_e8.2_400bps_hac@v5.2.0` | `extern/local_kmer_models/uncalled_r1041_model_only_means.txt` | `-x r10` / `-x r10large` |
+| R10.4 / R10.4.1 (4 kHz) | 0.9.2    | `dna_r10.4.1_e8.2_400bps_sup@v4.1.0` | `dna_r10.4.1_e8.2_400bps_hac@v4.1.0` | same as above | `-x r10` |
 
 > **Note:** Use the **SUP** model for refinement pipelines (better basecalls → better
 > signal-to-base mapping). HAC is sufficient for standard v0 baseline evaluation.
@@ -547,7 +547,7 @@ System time (seconds): 11.27
 ## Notes
 
 - All scripts are designed to run from any working directory (use absolute paths).
-- The `--r10` flag must be passed for R10.4.1 data in scripts 5, 6, and 6.1. For
+- In RawHash2 v2.5, `-x r10` is the default preset (use `-x r10large` for `>= 500 Mb` genomes); `-x r10` is deprecated. For
   R9.4.1 data, omit it.
 - Scripts 1 and 2 require `pod5` on your PATH. Activate your conda environment
   before running, or install pod5 via `conda install -c conda-forge pod5`.
@@ -560,4 +560,4 @@ System time (seconds): 11.27
   string, e.g. `-e "-w 3 --min-anchors 3"` or `-e "--peaks-file /path/to/peaks.tsv"`.
 - Script 6.1 is the preferred choice for most iterative experiments since it avoids
   redundant re-indexing. Only use script 6 when changing indexing-related parameters
-  (`-w`, `-k`, `-e events`, `-q`, `--sig-diff`, preset, `--r10`, or pore model).
+  (`-w`, `-k`, `-e events`, `-q`, `--sig-diff`, preset, `-x r10`, or pore model).

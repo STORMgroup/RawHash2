@@ -1,161 +1,67 @@
-# Reproducing the results
+# Reproducing the Results (R10.x Benchmark Suite)
+
+This directory contains dataset download scripts (`data/`), per-dataset evaluation suites (`evaluation/`), modular Dorado/minimap2/Remora/RawHash2 benchmarking scripts (`benchmark/`), and analysis tools (`scripts/`).
 
 ## Prerequisites
 
-We compare RawHash2 with [UNCALLED](https://github.com/skovaka/UNCALLED), [Sigmap](https://github.com/haowenz/sigmap), and [RawHash](https://github.com/CMU-SAFARI/RawHash). We specify the versions we use for each tool below.
+* **RawHash2 (`bin/rawhash2`):** Build from the repository root (`make cmake` or `make`). The evaluation scripts automatically use `bin/rawhash2` from this repository (override with `RAWHASH2_BIN=/path/to/rawhash2`).
+* **Minimap2 (v2.30+):** Used to generate ground-truth alignments from basecalled reads (`-x lr:hq` for 5 kHz R10.4.1 SUP/HAC reads, `-x map-ont` for 4 kHz R10.4 reads).
+  * [Minimap2 releases](https://github.com/lh3/minimap2/releases)
+* **Dorado (`2.2.0` for 5 kHz R10.4.1; `0.9.2` for 4 kHz R10.4 `d2`/`d3`/`d7`):** Used for basecalling and emitting move tables.
+* **Samtools (1.17+):** Required for FASTA extraction from BAMs, move-table extraction, and Dorado split-read detection (`pi:Z:` tags) in `scripts/eval_audit.py`.
+* **Python 3.10+** with `numpy`, `pod5`, `pysam`, and `tqdm` (plus `ont-remora >= 3.3.0` for reference-guided peak refinement).
+* **For Rawsamble overlapping only:** [Miniasm v0.3-r179](https://github.com/lh3/miniasm/releases/tag/v0.3).
 
-We list the links to download and compile each tool for comparison below:
-
-* [UNCALLED v2.3](https://github.com/skovaka/UNCALLED/tree/58dbec69f625e0343739d821788d536b578ea41d)
-* [Sigmap v0.1](https://github.com/haowenz/sigmap/tree/c9a40483264c9514587a36555b5af48d3f054f6f)
-* [RawHash v1](https://github.com/CMU-SAFARI/RawHash/releases/tag/v1.0)
-
-We use minimap2 (v2.24) to generate the ground truth mapping information by mapping basecalled seqeunces to their corresponding reference genomes. We use the following minimap2 version:
-
-* [Minimap2 v2.24](https://github.com/lh3/minimap2/releases/tag/v2.24)
-
-**For Rawsamble-only:** We use miniasm (0.3-r179) to generate the assembly graphs from all-vs-all overlapping information provided in PAF. We use the following miniasm version:
-
-* [Minimap2 v0.3-r179](https://github.com/lh3/miniasm/releases/tag/v0.3)
-
-We use various tools to process and analyze the data we generate using each tool. The following tools must also be installed in your machine. We suggest using conda to install these tools with their specified versions as almost all of them are included in the conda repository.
-
-* [Python v3.6.15](https://www.python.org/downloads/release/python-3615/)
-* [pip v20.2.3 -- via conda](https://anaconda.org/conda-forge/pip/20.2.3/download/noarch/pip-20.2.3-py_0.tar.bz2)
-* [ont_vbz_hdf_plugin v1.0.1 -- via conda](https://anaconda.org/bioconda/ont_vbz_hdf_plugin/files?version=1.0.1)
-* [seqkit v2.5.1 -- via conda](https://anaconda.org/bioconda/seqkit/files?version=2.5.1)
-* [SRA Toolkit](https://github.com/ncbi/sra-tools/wiki/02.-Installing-SRA-Toolkit)
-
-Please make sure that all of these tools are in your `PATH`
-
-## Creating a Virtual Environment (Optional)
-
-You can generate the virtual environment using conda to make sure all the prerequisities are met. Here is an example usage that replicates our virtual environment we use in our evaluations.
+### Example Environment Setup (Conda)
 
 ```bash
-#We will use rawhash2-env directory to download and compile the tools from their repositories
-mkdir -p rawhash2-env/bin && cd rawhash2-env
+conda create -n rawhash2-eval -c conda-forge -c bioconda python=3.10 numpy samtools minimap2 seqkit
+conda activate rawhash2-eval
+pip install pod5 pysam tqdm ont-remora
 
-#Important: If you already completed the Step 0 and Step 1 as described, you can skip these steps and add the binaries to your PATH again
-#Re-adding the binary to your path is necessary after you start a new shell session.
-
-#Optional Step 0 Creating a conda environment (Note we highly recommend using conda for easy installation of dependencies).
-#If not using conda, the packages with the specified versions below (e.g.,  python=3.6.15) must be installed manually in your environment
-conda config --add channels defaults
-conda config --add channels bioconda
-conda config --add channels conda-forge
-conda config --set channel_priority strict
-
-conda create -n rawhash2-env python=3.6.15 pip=21.3.1 ont_vbz_hdf_plugin=1.0.1 seqkit=2.5.1
-conda activate rawhash2-env
-
-#Installing SRA Toolkit
-wget -qO- https://ftp-trace.ncbi.nlm.nih.gov/sra/sdk/3.0.1/sratoolkit.3.0.1-ubuntu64.tar.gz | tar xzv; cp -r ./sratoolkit.3.0.1-ubuntu64/bin/* bin/; rm -rf sratoolkit.3.0.1-ubuntu64
-
-#Step 1 Compiling the tools
-#Cloning and compiling RawHash2
-#Recommended: using CMake (by default compiles with POD5 support only)
-git clone --recursive https://github.com/STORMgroup/RawHash2.git rawhash2 && cd rawhash2 && make cmake && cp ./bin/rawhash2 ../bin/ && cd ..
-
-#Alternative: using Make only (no CMake required)
-# git clone --recursive https://github.com/STORMgroup/RawHash2.git rawhash2 && cd rawhash2 && make && cp ./bin/rawhash2 ../bin/ && cd ..
-
-#If you need HDF5 or SLOW5 support:
-# CMake:  cd rawhash2 && make cmake CMAKE_OPTS="-DENABLE_HDF5=ON -DENABLE_SLOW5=ON" && cp ./bin/rawhash2 ../bin/ && cd ..
-# Make:   cd rawhash2 && make NOHDF5=0 NOSLOW5=0 && cp ./bin/rawhash2 ../bin/ && cd ..
-
-#Cloning and compiling RawHash
-wget -qO- https://github.com/CMU-SAFARI/RawHash/releases/download/v1.0/RawHash-1.0.tar.gz | tar -xzv && cd rawhash && make && cp ./bin/rawhash ../bin/ && cd ..
-
-#Cloning and compiling Sigmap v0.1 commit c9a40483264c9514587a36555b5af48d3f054f6f
-git clone --recursive https://github.com/haowenz/sigmap.git sigmap && cd sigmap && git checkout c9a40483264c9514587a36555b5af48d3f054f6f && make && cp sigmap ../bin/ && cd ..
-
-#Cloning and compiling UNCALLED v2.1 commit 58dbec69f625e0343739d821788d536b578ea41d
-git clone --recursive https://github.com/skovaka/UNCALLED.git uncalled && cd uncalled && git checkout 58dbec69f625e0343739d821788d536b578ea41d && cd submods/bwa && git pull origin master && cd ../../ && pip3 install . && cd ..
-
-#Downloading and compiling minimap2 v2.24
-wget https://github.com/lh3/minimap2/releases/download/v2.24/minimap2-2.24.tar.bz2; tar -xf minimap2-2.24.tar.bz2; rm minimap2-2.24.tar.bz2; mv minimap2-2.24 minimap2; cd minimap2 && make && cp minimap2 ../bin/ && cd ..
-
-#For Rawsamble only: Downloading and compiling miniasm v0.3-r179
-wget https://github.com/lh3/miniasm/archive/refs/tags/v0.3.tar.gz; tar -xzf v0.3.tar.gz; rm tar -xzf v0.3.tar.gz; cd miniasm-0.3 && make && cp miniasm ../bin/ && cd ..
-
-#Step 2 Adding binaries to PATH
-#If you are skipping Step 0 and Step 1, uncomment the following line and execute:
-# conda activate rawhash2-env
-export PATH=$PWD/bin:$PATH
-cd rawhash2/test/
+# Optional (for Rawsamble assembly graphs): build miniasm v0.3-r179
+wget -q https://github.com/lh3/miniasm/archive/refs/tags/v0.3.tar.gz
+tar -xzf v0.3.tar.gz && rm -f v0.3.tar.gz
+make -C miniasm-0.3 && cp miniasm-0.3/miniasm "$CONDA_PREFIX/bin/"
 ```
 
-# Datasets
+## Datasets (`d1`–`d10`, R10.4 / R10.4.1)
 
-The scripts and a [README](./data/README.md) can be found in the [data directory](./data/) to download the datasets.
-
-You can start the evaluation step after downloading the datasets as described in [README](./data/README.md).
-
-To start downloading the datasets, enter [data](./data/)
+See **[data/README.md](./data/README.md)** for the full table of all 10 R10.x datasets ordered by reference genome size (`29.9 kb` SARS-CoV-2 to `3.12 Gb` Human HG002) and their download scripts:
 
 ```bash
 cd ./data
 ```
 
-# Evaluation
+## Evaluation
 
-## Read Mapping
+### Read Mapping (`d1`–`d10`)
 
-The scripts and a [README](./evaluation/read_mapping/README.md) can be found in the [read mapping directory](./evaluation/read_mapping/) to perform read mapping using UNCALLED, Sigmap, RawHash, and RawHash2.
-
-To start performing the read mapping evaluations, enter [./evaluation/read_mapping](./evaluation/read_mapping/)
+See **[evaluation/read_mapping/README.md](./evaluation/read_mapping/README.md)** to run RawHash2 (`-x r10` for `d1`–`d8`, `-x r10large` for `d9`–`d10`), minimap2 ground truth, and accuracy/throughput comparison:
 
 ```bash
 cd ./evaluation/read_mapping
 ```
 
-## Relative Abundance Estimation
+### Accuracy & Throughput Auditing (`scripts/eval_audit.py`)
 
-The scripts and a [README](./evaluation/relative_abundance/README.md) can be found in the [relative abundance directory](./evaluation/relative_abundance/) to perform the relative abundance estimation using UNCALLED, Sigmap, RawHash, and RawHash2.
-
-To start performing the relative abundance estimation evaluations, enter [./evaluation/relative_abundance](./evaluation/relative_abundance/)
-
-```bash
-cd ./evaluation/relative_abundance
-```
-
-## Contamination Analysis
-
-The scripts and a [README](./evaluation/contamination/README.md) can be found in the [contamination directory](./evaluation/contamination/) to perform the contamination analysis using UNCALLED, Sigmap, RawHash, and RawHash2.
-
-To start performing the contamination analysis evaluations, enter [./evaluation/contamination](./evaluation/contamination/)
+`scripts/eval_audit.py` evaluates RawHash2 PAFs against minimap2 ground truth (`true_mappings.paf`):
+* Reports true-all F1 (`TRUE_ALL`), precision/recall over truth-mapped reads (`MAPPED_TR`), unique (`MAPQ=60`) vs ambiguous (`MAPQ<60`) breakdown, truth-unmapped call breakdown (`UNMAP_TR`, including MAPQ and 1-Mb pile-up concentration), speed calibration (`ref/q` span ratio), per-chunk precision, and throughput (`BP/s`, `ms/read`, `ms/chunk`, `ch/core`).
+* **Dorado split-read handling:** Automatically detects Dorado `0.9.2` split-read parent IDs from the sibling `reads_ref_aligned.bam` (`pi:Z:` tags, requires `samtools`) and excludes split parents from accuracy scoring by default (pass `--include-splits` to disable).
+* **Held-out & Remora filtering:** Supports `--exclude-ids` / `--only-ids` (to hold out development reads when scoring full datasets) and `--peaks-file FILE --filter-failed-peaks` (to exclude reads whose Remora refinement collapsed).
 
 ```bash
-cd ./evaluation/contamination/
+python3 scripts/eval_audit.py mapping.paf -r true_mappings.paf -e mapping.err --chunk-ms 800
 ```
 
-## Sequence Until
+### Modular Benchmarking Pipeline (Basecalling, Remora Refinement, A/B Evaluation)
 
-The scripts and a [README](./evaluation/relative_abundance/sequenceuntil/README.md) can be found in the [sequence until directory](./evaluation/relative_abundance/sequenceuntil/) to evaluate the benefits of the Sequence Until mechanism using UNCALLED and RawHash2.
+See **[benchmark/README.md](./benchmark/README.md)** for step-by-step scripts covering POD5 subsetting, Dorado basecalling with GPU VRAM & wall-time profiling, minimap2 truth generation, Remora peak refinement, and RawHash2 A/B evaluations.
 
-To start evaluating Sequence Until, enter [./evaluation/relative_abundance/sequenceuntil](./evaluation/relative_abundance/sequenceuntil/)
+### Read Overlapping (Rawsamble)
 
-```bash
-cd ./evaluation/relative_abundance/sequenceuntil
-```
-## Read Overlapping (for Rawsamble)
+See **[evaluation/rawsamble/README.md](./evaluation/rawsamble/README.md)** for all-vs-all R10.x overlapping and `miniasm` assembly evaluation on *E. coli* (`d4_ecoli_r1041`).
 
-The scripts and a [README](./evaluation/rawsamble/README.md) can be found in the [rawsamble directory](./evaluation/rawsamble/) to perform all-vs-all overlapping and to generate assemblies using Rawsamble and minimap2
+### Live Streaming Evaluation (MinKNOW / POD5 Replay / Icarust)
 
-To start performing the read overlapping and assembly evaluations, enter [./evaluation/rawsamble](./evaluation/rawsamble/)
-
-```bash
-cd ./evaluation/rawsamble
-```
-
-## Live Streaming Evaluation (MinKNOW/Icarust)
-
-For testing RawHash2's real-time signal streaming capability via gRPC, see [../live/LIVE.md](../live/LIVE.md).
-
-This evaluation uses the Icarust simulator to test live signal streaming:
-- E. coli R10 reference: 60-second test with 1027 unique reads
-- Expected results: 99.51% mapped, F1=0.9976, MAPQ distribution: 79.1% at maximum
-- Comparison: File-based mapping achieves 59.46% mapped (F1=0.805) on real POD5 data
-
-The higher live-mode accuracy is expected since Icarust generates idealized signal without real sequencing noise. Real MinKNOW integration on physical hardware will produce accuracy between these two numbers.
+See **[../live/LIVE.md](../live/LIVE.md)** for building with `-DENABLE_GRPC=ON` and running deterministic POD5 replay, Icarust, or real MinKNOW live adaptive sampling benchmarks.

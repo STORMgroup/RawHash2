@@ -766,8 +766,10 @@ static float* normalize_signal_robust(void *km,
 	float s_ref = ri_quickselect_f(tmp_sd, nb, q85_idx);
 	if (is_full && nb >= 20) {
 		uint32_t q95_idx = (uint32_t)(0.95f * (float)(nb - 1));
+		uint32_t q50_idx = (uint32_t)(0.50f * (float)(nb - 1));
 		float p95 = ri_quickselect_f(tmp_sd, nb, q95_idx);
-		if (p95 > 2.2f * s_ref && p95 > 1e-6f) s_ref = p95;
+		float p50 = ri_quickselect_f(tmp_sd, nb, q50_idx);
+		if (p95 > 2.2f * s_ref && p50 < 0.45f * p95 && p95 > 1e-6f) s_ref = p95;
 	}
 	ri_kfree(km, tmp_sd);
 

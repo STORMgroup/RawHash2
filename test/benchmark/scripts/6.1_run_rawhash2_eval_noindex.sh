@@ -32,7 +32,7 @@
 #     -I /data/ecoli/v0_baseline/rawhash2_baseline.ind \
 #     -g /data/ecoli/minimap2/true_mappings.paf \
 #     -o /data/ecoli/eval_min_anchors_5 \
-#     -x sensitive --r10 \
+#     -x r10 \
 #     -e "--min-anchors 5" -n rawhash2_min_anchors_5 -t 16
 
 set -euo pipefail
@@ -45,7 +45,7 @@ INPUT_DIR=""
 INDEX_FILE=""
 COMP_PAF=""
 OUTPUT_DIR=""
-PRESET="sensitive"
+PRESET="r10"
 THREADS=4
 PREFIX="rawhash2_eval"
 R10_FLAG=false
@@ -80,7 +80,7 @@ Optional:
   -x STR    RawHash2 preset (default: ${PRESET})
   -t INT    Number of threads (default: ${THREADS})
   -n STR    Output file prefix (default: ${PREFIX})
-  --r10     Add --r10 flag for R10.4.1 chemistry
+  --r10     Deprecated legacy flag (R10 is now the default via -x r10 / -x r10large)
   -e STR    Extra RawHash2 parameters, e.g. "--min-anchors 5"
   -h        Show this help
 
