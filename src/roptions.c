@@ -30,6 +30,13 @@ void ri_idxopt_init(ri_idxopt_t *opt)
 	opt->bp_per_sec = 450; //--bp-per-sec
 	opt->sample_rate = 4000; //--sample-rate
 	opt->sample_per_base = (float)opt->sample_rate / opt->bp_per_sec;
+
+	opt->seg_method = RI_SEG_TTEST;
+	opt->tv_lambda = 0.20f;
+	opt->pers_delta = 0.55f;
+	opt->pers_delta2 = 0.0f;
+	opt->hash_mode = 0;
+	opt->tc_quant = 0;
 }
 
 void ri_mapopt_init(ri_mapopt_t *opt)
@@ -106,6 +113,26 @@ void ri_mapopt_init(ri_mapopt_t *opt)
 	opt->chn_rev_bump = 1.0f;
 
 	//Default options for event detection.
+	opt->seg_method = RI_SEG_TTEST;
+	opt->tv_lambda = 0.20f;
+	opt->pers_delta = 0.55f;
+	opt->pers_delta2 = 0.0f;
+	opt->probe_budget = 0;
+	opt->probe_margin = 0.20f;
+	opt->q_no_min = 0;
+	opt->speed_inv = 0.0f;
+	opt->chunk_overlap = 0;
+	opt->tv_speed_scale = 0.0f;
+	opt->tv_pivot = 15.0f;
+	opt->anchor_budget = 0;
+	opt->probe_occ_div = 0;
+	opt->idf_weight = 0.0f;
+	opt->mapq_floor_c1 = 0;
+	opt->mapq_floor_c2 = 0;
+	opt->mapq_floor_c3 = 0;
+	opt->mapq_floor_end = -1;
+	opt->use_s2_ratio = 0;
+	opt->norm_mode = 0;
 	opt->window_length1 = 3; //--seg-window-length1
     opt->window_length2 = 9; //--seg-window-length2
     opt->threshold1 = 4.0f; //--seg-threshold1

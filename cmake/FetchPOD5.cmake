@@ -2,7 +2,7 @@
 # Download pre-built POD5 libraries for the current platform.
 #
 # Configurable:
-#   POD5_VERSION     - version to download (default: 0.3.36)
+#   POD5_VERSION     - version to download (default: 0.3.49)
 #
 # Sets:
 #   POD5_INCLUDE_DIRS  - include path for POD5 headers
@@ -25,11 +25,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(POD5_URL "${POD5_REPO}/releases/download/${POD5_VERSION}/lib_pod5-${POD5_VERSION}-linux-x64.tar.gz")
     endif()
 
-    # Linux uses lib64 for POD5
-    set(POD5_LIB_SUBDIR "lib64")
+    # Linux uses lib for POD5 (0.3.49+ moved from lib64 to lib)
+    set(POD5_LIB_SUBDIR "lib")
 
     # Linux includes jemalloc
-    set(POD5_EXTRA_LIBS "${POD5_DOWNLOAD_DIR}/lib64/libjemalloc_pic.a")
+    set(POD5_EXTRA_LIBS "${POD5_DOWNLOAD_DIR}/lib/libjemalloc_pic.a")
 
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|ARM64|aarch64")
@@ -51,13 +51,21 @@ else()
     message(FATAL_ERROR "Unsupported platform for POD5: ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
+option(POD5_STATIC "Link POD5 statically on Linux (requires GCC 14+ for POD5 0.3.49)" OFF)
+
 set(POD5_INCLUDE_DIRS "${POD5_DOWNLOAD_DIR}/include")
 set(POD5_LIB_DIR "${POD5_DOWNLOAD_DIR}/${POD5_LIB_SUBDIR}")
-set(POD5_LIBRARIES
-    "${POD5_LIB_DIR}/libpod5_format.a"
-    "${POD5_LIB_DIR}/libarrow.a"
-    ${POD5_EXTRA_LIBS}
-)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT POD5_STATIC)
+    set(POD5_LIBRARIES "${POD5_LIB_DIR}/libpod5_format.so")
+    set(POD5_RPATH "${POD5_LIB_DIR}")
+else()
+    set(POD5_LIBRARIES
+        "${POD5_LIB_DIR}/libpod5_format.a"
+        "${POD5_LIB_DIR}/libarrow.a"
+        ${POD5_EXTRA_LIBS}
+    )
+    set(POD5_RPATH "")
+endif()
 
 message(STATUS "POD5 v${POD5_VERSION} will be downloaded from: ${POD5_URL}")
 

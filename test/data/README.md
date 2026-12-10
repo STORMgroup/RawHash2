@@ -1,34 +1,33 @@
-# Datasets for RawHash, RawHash2, and Rawsamble
+# Datasets for RawHash2 (R10.x, `d1`–`d10`)
 
-We assume your current directory points to this directory ([`data`](./))
+We assume your current directory points to this directory ([`data`](./)).
 
-Download and process each dataset so that they are fully ready to be used in the evaluation step:
+Datasets are ordered by reference genome size from `29.9 kb` (`d1`) to `3.12 Gb` (`d10`).
 
-## RawHash and RawHash2 Datasets
-```bash
-bash download_d1_sars-cov-2_r94.sh #Download Dataset D1 SARS-CoV-2
-bash download_d2_ecoli_r94.sh #Download Dataset D2 E. coli
-bash download_d3_yeast.sh #Download Dataset D3 Yeast
-bash download_d4_green_algae.sh #Download Dataset D4 Green Algae
-bash download_d5_human_na12878.sh #Download Dataset D5 Human HG001
-bash download_d6_ecoli_r10.4.sh #Download Dataset D6 E. coli (R10.4) -- Used in RawHash2
-bash download_d7_saureus_r104.sh #Download Dataset D7 S. aureus (R10.4) -- Used in RawHash2
+| ID | Old ID | Directory | Organism | Genome Size | Chem / Rate | Dorado | Preset | Files | POD5 Size | Reads |
+|---|---|---|---|---:|---|---|---|---:|---:|---:|
+| `d1` | — | `d1_sarscov2_r1041` | SARS-CoV-2 | 29.9 kb | R10.4.1 / 5 kHz | `2.2.0` | `r10` | 10 | 1.14 GB | 208,408 |
+| `d2` | `d7` | `d2_saureus_r104` | *S. aureus* (JKD6159) | 2.84 Mb | R10.4 / 4 kHz | `0.9.2` | `r10` | 100 | 20.62 GB | 400,000 |
+| `d3` | `d6` | `d3_ecoli_r104` | *E. coli* (ERR9127552) | 5.23 Mb | R10.4 / 4 kHz | `0.9.2` | `r10` | 50 | 14.99 GB | 200,000 |
+| `d4` | `d9` | `d4_ecoli_r1041` | *E. coli* (ATCC 25922) | 5.23 Mb | R10.4.1 / 5 kHz | `2.2.0` | `r10` | 50 | 2.73 GB | 200,000 |
+| `d5` | — | `d5_scerevisiae_r1041` | *S. cerevisiae* (diploid NA) | 12.16 Mb | R10.4.1 / 5 kHz | `2.2.0` | `r10` | 10 | 26.24 GB | 240,000 |
+| `d6` | — | `d6_arabidopsis_r1041` | *A. thaliana* (Col-0) | 119.67 Mb | R10.4.1 / 5 kHz | `2.2.0` | `r10` | 5 | 29.88 GB | 439,415 |
+| `d7` | `d10` | `d7_dmelanogaster_r1041` | *D. melanogaster* (ISO1) | 143.73 Mb | R10.4.1 / 4 kHz | `0.9.2` | `r10` | 58 | 16.31 GB | 229,718 |
+| `d8` | — | `d8_oryza_r1041` | *O. sativa* (Rice) | 386.34 Mb | R10.4.1 / 5 kHz | `2.2.0` | `r10` | 15 | 31.46 GB | 424,707 |
+| `d9` | — | `d9_mouse_r1041` | *M. musculus* (Mouse brain) | 2.73 Gb | R10.4.1 / 5 kHz | `2.2.0` | `r10large` | 10 | 20.78 GB | 153,135 |
+| `d10` | `d8` | `d10_human_hg002_r1041` | *H. sapiens* (HG002) | 3.12 Gb | R10.4.1 / 5 kHz | `2.2.0` | `r10large` | 16 | 11.07 GB | 64,000 |
 
-#Prepare the contamination dataset
-cd contamination && bash generate_fast5_files.sh && cd ..
-
-#Prepare the relative abundance dataset
-cd relative_abundance && bash generate_fast5_files.sh && bash generate_ref.sh && cd ..
-
-#Create a random community of randomly ordered reads from D1-D5 reads read_ids.txt
-cd random_community && bash 0_generate_random_ids.sh && bash 1_symbolic_links.sh && cd ..
-```
-
-## Rawsamble Datasets
+## Download Scripts
 
 ```bash
-bash download_d2_ecoli_r94.sh    #Download E. coli (R9.4) for Rawsamble
-bash download_d3_yeast.sh        #Download Yeast (R9.4) for Rawsamble
-bash download_d4_green_algae.sh  #Download Green Algae (R9.4) for Rawsamble
-bash download_d9_ecoli_r1041.sh  #Download E. coli (R10.4.1) for Rawsamble
+bash download_d1_sarscov2_r1041.sh       # D1: SARS-CoV-2 (R10.4.1, 5 kHz)
+bash download_d2_saureus_r104.sh         # D2: S. aureus (R10.4, 4 kHz)
+bash download_d3_ecoli_r104.sh           # D3: E. coli (R10.4, 4 kHz)
+bash download_d4_ecoli_r1041.sh          # D4: E. coli (R10.4.1, 5 kHz)
+bash download_d5_scerevisiae_r1041.sh    # D5: S. cerevisiae (R10.4.1, 5 kHz)
+bash download_d6_arabidopsis_r1041.sh    # D6: A. thaliana (R10.4.1, 5 kHz)
+bash download_d7_dmelanogaster_r1041.sh  # D7: D. melanogaster (R10.4.1, 4 kHz)
+bash download_d8_oryza_r1041.sh          # D8: O. sativa (R10.4.1, 5 kHz)
+bash download_d9_mouse_r1041.sh          # D9: M. musculus (R10.4.1, 5 kHz)
+bash download_d10_human_hg002_r1041.sh   # D10: H. sapiens HG002 (R10.4.1, 5 kHz)
 ```

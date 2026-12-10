@@ -10,7 +10,7 @@
 #include "rlive.h"
 #endif
 
-#define RH_VERSION "2.2"
+#define RH_VERSION "2.5"
 
 static ko_longopt_t long_options[] = {
 	{ (char*)"level_column",     	ko_required_argument, 	300 },
@@ -56,7 +56,6 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"test-frequency",		ko_required_argument, 	340 },
 	{ (char*)"min-reads",			ko_required_argument, 	341 },
 	{ (char*)"occ-frac",			ko_required_argument, 	342 },
-	{ (char*)"depletion",			ko_no_argument, 	  	343 },
 	{ (char*)"store-sig",			ko_no_argument, 	  	344 },
 	{ (char*)"sig-target",			ko_no_argument, 	  	345 },
 	{ (char*)"disable-adaptive",	ko_no_argument, 	  	346 },
@@ -91,7 +90,6 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"min-seg-length",		ko_required_argument, 	375 },
 	{ (char*)"max-seg-length",		ko_required_argument, 	376 },
 	{ (char*)"no-index-ext-data",	ko_no_argument,       	392 },
-	{ (char*)"events-pos-file",		ko_required_argument, 	393 },
 #ifndef NGRPCRH
 	{ (char*)"live",				ko_no_argument,       	377 },
 	{ (char*)"live-host",			ko_required_argument, 	378 },
@@ -109,6 +107,36 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"debug-read",			ko_required_argument, 	389 },
 	// removed: quant-sig-diff (390) — merged into --sig-diff
 	{ (char*)"n-buckets",			ko_required_argument,	391 },
+	{ (char*)"events-pos-file",		ko_required_argument,	393 },
+	{ (char*)"seg-method",			ko_required_argument,	400 },
+	{ (char*)"tv-lambda",			ko_required_argument,	402 },
+	{ (char*)"pers-delta",			ko_required_argument,	403 },
+	{ (char*)"pers-delta2",			ko_required_argument,	399 },
+	{ (char*)"probe-margin",		ko_required_argument,	401 },
+	{ (char*)"probe-budget",		ko_required_argument,	404 },
+	{ (char*)"seed-encoding",		ko_required_argument,	412 },
+	{ (char*)"query-all-seeds",		ko_no_argument,			415 },
+	{ (char*)"speed-invariant",		ko_required_argument,	416 },
+	{ (char*)"peak-valley-quant",	ko_required_argument,	417 },
+	{ (char*)"robust-seeds",		ko_no_argument,			418 },
+	{ (char*)"chunk-overlap",		ko_required_argument,	419 },
+	{ (char*)"tv-speed-scale",		ko_required_argument,	420 },
+	{ (char*)"max-chunk-anchors",	ko_required_argument,	421 },
+	{ (char*)"robust-seeds-block",	ko_no_argument,			422 },
+	{ (char*)"tv-pivot",			ko_required_argument,	423 },
+	{ (char*)"probe-occ-divisor",	ko_required_argument,	424 },
+	{ (char*)"idf-weight",			ko_required_argument,	425 },
+	{ (char*)"mapq-floors",			ko_required_argument,	426 },
+	{ (char*)"runner-up-ratio",		ko_no_argument,			427 },
+	{ (char*)"help",					ko_no_argument,			428 },
+	{ (char*)"help-advanced",			ko_no_argument,			429 },
+	{ (char*)"help-legacy",			ko_no_argument,			430 },
+	{ (char*)"help-all",				ko_no_argument,			431 },
+	{ (char*)"no-robust-seeds",		ko_no_argument,			432 },
+	{ (char*)"no-query-all-seeds",	ko_no_argument,			433 },
+	{ (char*)"no-runner-up-ratio",	ko_no_argument,			434 },
+	{ (char*)"robust-norm",			ko_no_argument,			435 },
+	{ (char*)"no-robust-norm",		ko_no_argument,			436 },
 	{ 0, 0, 0 }
 };
 
@@ -165,41 +193,86 @@ static void apply_r10_sensitive_quant(ri_idxopt_t *io)
 	io->fine_range = 0.75f;
 }
 
-static void apply_r10fast_quant(ri_idxopt_t *io)
+static void apply_r10_persistence(ri_idxopt_t *io, ri_mapopt_t *mo)
 {
-	io->n_buckets = 12;
-	io->q = 4;
-	io->fine_min = -1.6f;
-	io->fine_max = 1.6f;
-	io->fine_range = 0.6f;
+	apply_r10_chemistry(io, mo);
+	apply_r10_sensitive_quant(io);
+
+	io->seg_method = RI_SEG_PERSISTENCE;
+	mo->seg_method = RI_SEG_PERSISTENCE;
+	io->flag |= (RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_MARGINSEL);
+	io->flag &= ~RI_I_MARGINBLK;
+
+	io->tv_lambda = 0.20f;   mo->tv_lambda = 0.20f;
+	io->pers_delta = 0.55f;  mo->pers_delta = 0.55f;
+	io->pers_delta2 = 0.0f;  mo->pers_delta2 = 0.0f;
+	io->hash_mode = 1;
+	io->tc_quant = 1;
+
+	mo->probe_budget = 9;
+	mo->probe_margin = 0.20f;
+	mo->q_no_min = 1;
+	mo->speed_inv = 1.0f;
+	mo->chunk_overlap = 1;
+	mo->tv_speed_scale = 1.0f;
+	mo->tv_pivot = 15.0f;
+	mo->use_s2_ratio = 1;
+	mo->norm_mode = 1;
+	mo->w_threshold = 0.65f;
+	mo->mapq_floor_c1 = 0;
+	mo->mapq_floor_c2 = 0;
+	mo->mapq_floor_c3 = 0;
+	mo->mapq_floor_end = 10;
+	mo->bw = 500;
+	mo->chain_gap_scale = 0.9f;
+	mo->min_chaining_score = 20;
+	mo->min_mapq = 2;
 }
 
 int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 {
+	ri_idxopt_init(io);
+	ri_mapopt_init(mo);
 	if (preset == 0) {
-		ri_idxopt_init(io);
-		ri_mapopt_init(mo);
-	} else if (strcmp(preset, "viral") == 0) {
+		apply_r10_persistence(io, mo);
+		io->e = 11;
+		io->w = 2;
+	} else if (strcmp(preset, "r10") == 0 || strcmp(preset, "sensitive") == 0) {
+		apply_r10_persistence(io, mo);
+		io->e = 11;
+		io->w = 2;
+	} else if (strcmp(preset, "r10large") == 0 || strcmp(preset, "r10fast") == 0 || strcmp(preset, "fast") == 0) {
+		apply_r10_persistence(io, mo);
+		io->e = 13;
+		io->w = 4;
+	} else if (strcmp(preset, "r9") == 0) {
+		// Legacy R9.4 default/sensitive (initialized by ri_idxopt_init / ri_mapopt_init)
+	} else if (strcmp(preset, "r9small") == 0) {
 		io->e = 6;
 		mo->bw = 100; mo->max_target_gap_length = 500; mo->max_query_gap_length = 500;
-		mo->max_num_chunk = 5, mo->min_chaining_score = 10; mo->chain_gap_scale = 1.2f; mo->chain_skip_scale = 0.3f;
-	} else if (strcmp(preset, "sensitive") == 0) {
-		//default
-	} else if (strcmp(preset, "fast") == 0) {
+		mo->max_num_chunk = 5; mo->min_chaining_score = 10; mo->chain_gap_scale = 1.2f; mo->chain_skip_scale = 0.3f;
+	} else if (strcmp(preset, "r9large") == 0) {
 		io->n_buckets = 12;
 		io->q = 4;
 		io->fine_min = -1.5f;
 		io->fine_max = 1.5f;
 		io->fine_range = 0.6f;
-		mo->min_mapq = 5, mo->min_chaining_score = 10, mo->chain_gap_scale = 0.6f;
-	} else if (strcmp(preset, "r10") == 0) {
+		mo->min_mapq = 5; mo->min_chaining_score = 10; mo->chain_gap_scale = 0.6f;
+	} else if (strcmp(preset, "r9faster") == 0) {
+		io->e = 11; io->w = 3;
+		mo->max_num_chunk = 5; mo->min_mapq = 5; mo->min_chaining_score = 10; mo->chain_gap_scale = 0.6f;
+	} else if (strcmp(preset, "r10-ttest") == 0) {
 		apply_r10_chemistry(io, mo);
 		apply_r10_sensitive_quant(io);
-	} else if (strcmp(preset, "r10fast") == 0) {
+	} else if (strcmp(preset, "r10large-ttest") == 0) {
 		mo->min_mapq = 5;
 		mo->min_chaining_score = 10;
 		apply_r10_chemistry(io, mo);
-		apply_r10fast_quant(io);
+		io->n_buckets = 12;
+		io->q = 4;
+		io->fine_min = -1.6f;
+		io->fine_max = 1.6f;
+		io->fine_range = 0.6f;
 	} else if (strcmp(preset, "r10ava") == 0) {
 		ri_set_opt("ava", io, mo);
 		apply_r10_chemistry(io, mo);
@@ -216,9 +289,7 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 		ri_set_opt("ava-large", io, mo);
 		apply_r10_chemistry(io, mo);
 		apply_r10_sensitive_quant(io);
-	} else if (strcmp(preset, "faster") == 0) {
-		io->e = 11; io->w = 3;
-		mo->max_num_chunk = 5; mo->min_mapq = 5, mo->min_chaining_score = 10, mo->chain_gap_scale = 0.6f;
+
 	} else if (strcmp(preset, "ava-viral") == 0) {
 		io->e = 6;
 		mo->chain_gap_scale = 1.2f; mo->chain_skip_scale = 0.3f;
@@ -356,6 +427,7 @@ int main(int argc, char *argv[])
 	char *fnw = 0, *fpore = 0, *fpeaks = 0, *fevents = 0, *fevents_pos = 0, *fmoves = 0, *s;
 	int load_ext_data_full = 0; // --no-index-ext-data: 1 = legacy full upfront load; 0 = indexed batch loading (default)
 	FILE *fp_help = stderr;
+	int help_mode = 0; /* bitmask: 1=standard, 2=advanced, 4=legacy */
 	ri_idx_reader_t *idx_rdr;
 	ri_idx_t *ri;
 
@@ -410,7 +482,7 @@ int main(int argc, char *argv[])
 		else if (c == 't') n_threads = atoi(o.arg);
 		else if (c == 'v') ri_verbose = atoi(o.arg);
 		else if (c == 'K') {opt.mini_batch_size = mm_parse_num(o.arg);}
-		else if (c == 'h') fp_help = stdout;
+		else if (c == 'h') { fp_help = stdout; help_mode |= 1; }
 		else if (c == 'o') {
 			if (strcmp(o.arg, "-") != 0) {
 				if (freopen(o.arg, "wb", stdout) == NULL) {
@@ -472,10 +544,6 @@ int main(int argc, char *argv[])
 		else if (c == 340) opt.ttest_freq = atoi(o.arg);// --test-frequency
 		else if (c == 341) opt.tmin_reads = atoi(o.arg);// --min-reads
 		else if (c == 342) opt.mid_occ_frac = atof(o.arg);// --occ-frac
-		else if (c == 343) { // --depletion
-			opt.best_n = 5; opt.min_mapq = 10; opt.w_threshold = 0.50f;
-			opt.min_num_anchors = 2; opt.min_chaining_score = 15; opt.chain_skip_scale = 0.0f;
-		}
 		else if (c == 344) {ipt.flag |= RI_I_STORE_SIG;} // --store-sig
 		else if (c == 345) {ipt.flag |= RI_I_SIG_TARGET;} // --sig-target
 		else if (c == 346) {opt.flag |= RI_M_NO_ADAPTIVE;} // --disable-adaptive
@@ -515,7 +583,6 @@ int main(int argc, char *argv[])
 		else if (c == 371) {puts(RH_VERSION); return 0;}// --version
 		else if (c == 372) fpeaks = o.arg; // --peaks-file
 		else if (c == 373) fevents = o.arg; // --events-file
-		else if (c == 393) fevents_pos = o.arg; // --events-pos-file
 		else if (c == 374) fmoves = o.arg; // --moves-file
 		else if (c == 375) opt.min_segment_length = (uint32_t)atoi(o.arg); // --min-seg-length
 		else if (c == 376) opt.max_segment_length = (uint32_t)atoi(o.arg); // --max-seg-length
@@ -537,6 +604,50 @@ int main(int argc, char *argv[])
 		else if (c == 389) opt.debug_read = o.arg; // --debug-read
 		// removed: case 390 (quant-sig-diff) — merged into --sig-diff (case 347)
 		else if (c == 391) { ipt.n_buckets = atoi(o.arg); n_buckets_set_by_user = 1; } // --n-buckets
+		else if (c == 393) fevents_pos = o.arg; // --events-pos-file
+		else if (c == 400) { // --seg-method
+			if (strcmp(o.arg, "ttest") == 0) {
+				ipt.seg_method = RI_SEG_TTEST;
+				opt.seg_method = RI_SEG_TTEST;
+				ipt.flag &= ~(RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_MARGINSEL | RI_I_MARGINBLK);
+				ipt.hash_mode = 0; ipt.tc_quant = 0;
+			} else if (strcmp(o.arg, "persistence") == 0) {
+				ipt.seg_method = RI_SEG_PERSISTENCE;
+				opt.seg_method = RI_SEG_PERSISTENCE;
+				ipt.flag |= RI_I_PERSISTENCE;
+			} else {
+				fprintf(stderr, "[ERROR] unknown --seg-method '%s' (expected 'persistence' or 'ttest')\n", o.arg);
+				return 1;
+			}
+		}
+		else if (c == 402) { ipt.tv_lambda = atof(o.arg); opt.tv_lambda = ipt.tv_lambda; } // --tv-lambda
+		else if (c == 403) { ipt.pers_delta = atof(o.arg); opt.pers_delta = ipt.pers_delta; } // --pers-delta
+		else if (c == 399) { ipt.pers_delta2 = atof(o.arg); opt.pers_delta2 = ipt.pers_delta2; } // --pers-delta2
+		else if (c == 401) { opt.probe_margin = atof(o.arg); } // --probe-margin
+		else if (c == 404) { opt.probe_budget = atoi(o.arg); } // --probe-budget
+		else if (c == 412) { ipt.hash_mode = atoi(o.arg); if (ipt.hash_mode > 0) ipt.flag |= RI_I_HASHMODE; } // --seed-encoding
+		else if (c == 415) { opt.q_no_min = 1; } // --query-all-seeds
+		else if (c == 416) { opt.speed_inv = atof(o.arg); } // --speed-invariant
+		else if (c == 417) { ipt.tc_quant = atoi(o.arg); if (ipt.tc_quant > 0) ipt.flag |= RI_I_HASHMODE; } // --peak-valley-quant
+		else if (c == 418) { ipt.flag |= (RI_I_HASHMODE | RI_I_MARGINSEL); } // --robust-seeds
+		else if (c == 419) { opt.chunk_overlap = (uint32_t)atoi(o.arg); } // --chunk-overlap
+		else if (c == 420) { opt.tv_speed_scale = atof(o.arg); } // --tv-speed-scale
+		else if (c == 421) { opt.anchor_budget = atoi(o.arg); } // --max-chunk-anchors
+		else if (c == 422) { ipt.flag |= (RI_I_HASHMODE | RI_I_MARGINSEL | RI_I_MARGINBLK); } // --robust-seeds-block
+		else if (c == 423) { opt.tv_pivot = atof(o.arg); } // --tv-pivot
+		else if (c == 424) { opt.probe_occ_div = atoi(o.arg); } // --probe-occ-divisor
+		else if (c == 425) { opt.idf_weight = atof(o.arg); } // --idf-weight
+		else if (c == 426) { int c1=0,c2=0,c3=0,ce=-1; if (sscanf(o.arg, "%d,%d,%d,%d", &c1, &c2, &c3, &ce) >= 3) { opt.mapq_floor_c1=c1; opt.mapq_floor_c2=c2; opt.mapq_floor_c3=c3; opt.mapq_floor_end=ce; } } // --mapq-floors
+		else if (c == 427) { opt.use_s2_ratio = 1; } // --runner-up-ratio
+		else if (c == 428) { fp_help = stdout; help_mode |= 1; } // --help
+		else if (c == 429) { fp_help = stdout; help_mode |= 2; } // --help-advanced
+		else if (c == 430) { fp_help = stdout; help_mode |= 4; } // --help-legacy
+		else if (c == 431) { fp_help = stdout; help_mode = 7; } // --help-all
+		else if (c == 432) { ipt.flag &= ~(RI_I_MARGINSEL | RI_I_MARGINBLK); } // --no-robust-seeds
+		else if (c == 433) { opt.q_no_min = 0; } // --no-query-all-seeds
+		else if (c == 434) { opt.use_s2_ratio = 0; } // --no-runner-up-ratio
+		else if (c == 435) { opt.norm_mode = 1; } // --robust-norm
+		else if (c == 436) { opt.norm_mode = 0; } // --no-robust-norm
 		else if (c == 'V') {puts(RH_VERSION); return 0;}
 	}
 
@@ -561,10 +672,16 @@ int main(int argc, char *argv[])
 		}
 		ipt.n_buckets = 1 << ipt.q;
 	}
-	/* Hash-budget constraint: e * q must fit in (64 - RI_HASH_SHIFT) = 58 bits. */
-	if (ipt.e * ipt.q > 64 - 6) {
-		fprintf(stderr, "[ERROR] e * q exceeds the hash budget (64 - RI_HASH_SHIFT = 58): e=%d, q=%d, product=%d.\n", ipt.e, ipt.q, ipt.e * ipt.q);
-		return 1;
+	/* Hash-budget constraint: e * q (+ parity/scale bits for persistence) must fit in (64 - RI_HASH_SHIFT) = 58 bits. */
+	{
+		int extra_bits = (ipt.flag & RI_I_PERSISTENCE) ? (1 + (ipt.pers_delta2 > 0.0f ? 1 : 0)) : 0;
+		int eff_q = ipt.q;
+		if (ipt.tc_quant == 1 || ipt.tc_quant == 2) eff_q = 2;
+		else if (ipt.tc_quant == 3 || ipt.tc_quant == 4) eff_q = 3;
+		if (ipt.e * eff_q + extra_bits > 64 - 6) {
+			fprintf(stderr, "[ERROR] hash bit budget exceeded (64 - RI_HASH_SHIFT = 58): e=%d, q=%d, extra=%d, total=%d.\n", ipt.e, eff_q, extra_bits, ipt.e * eff_q + extra_bits);
+			return 1;
+		}
 	}
 
 	if ((fpeaks != 0) + (fevents != 0) + (fmoves != 0) > 1) {
@@ -573,158 +690,222 @@ int main(int argc, char *argv[])
 	}
 
 	if (argc == o.ind || fp_help == stdout) {
+		if (help_mode == 0) help_mode = 1;
+
 		fprintf(fp_help, "Usage: rawhash2 [options] <target.fa>|<target.idx> [query.fast5|.pod5|.slow5] [...]\n");
-		fprintf(fp_help, "Options:\n");
 
-		fprintf(fp_help, "  General:\n");
-		fprintf(fp_help, "    -h           show this help message\n");
-		fprintf(fp_help, "    --version    show version number\n");
+		if (help_mode & 1) {
+			fprintf(fp_help, "Options:\n");
 
-		fprintf(fp_help, "\n  Pore Model:\n");
-		fprintf(fp_help, "    -p FILE      pore model file []\n");
-		fprintf(fp_help, "    -k INT       k-mer size in the pore model [%d]. Typically 6 for R9.4, 9 for R10\n", ipt.k);
-		fprintf(fp_help, "    --level_column INT   0-based column for mean values in pore file [%d]\n", ipt.lev_col);
+			fprintf(fp_help, "  General:\n");
+			fprintf(fp_help, "    -h, --help         show standard options\n");
+			fprintf(fp_help, "    --help-advanced    show advanced tuning, external segmentation, and debug options\n");
+			fprintf(fp_help, "    --help-legacy      show legacy R9.4 presets and t-test segmentation options\n");
+			fprintf(fp_help, "    --help-all         show all options (standard + advanced + legacy)\n");
+			fprintf(fp_help, "    --version          show version number\n");
 
-		fprintf(fp_help, "\n  Indexing:\n");
-		fprintf(fp_help, "    -d FILE      dump index to FILE (strongly recommended before mapping) []\n");
-		fprintf(fp_help, "    -e INT       events per hash value [%d]. Also applies during mapping\n", ipt.e);
-		fprintf(fp_help, "    -q INT       quantization bits [%d]. Creates 2^INT buckets. Mutually exclusive with --n-buckets.\n", ipt.q);
-		fprintf(fp_help, "    --n-buckets INT   number of distinct quantization buckets [%d]. q is derived as ceil(log2(N)). Mutually exclusive with -q.\n", ipt.n_buckets);
-		fprintf(fp_help, "    -w INT       minimizer window size [%d]. >0 enables minimizer seeding (faster, less accurate)\n", ipt.w);
-		fprintf(fp_help, "    --sig-diff INT     skip events if quantized difference <= INT [%d]. -1 disables filtering (auto-set to -1 with --moves-file/--peaks-file)\n", ipt.diff);
-		fprintf(fp_help, "    --store-sig  store reference signal in index (required for DTW alignment)\n");
-		fprintf(fp_help, "    --sig-target reference contains signal values instead of bases (for overlapping)\n");
+			fprintf(fp_help, "\n  Presets:\n");
+			fprintf(fp_help, "    -x STR       preset (applied before other options) [r10]\n");
+			fprintf(fp_help, "      Mapping presets (R10.x, default):\n");
+			fprintf(fp_help, "        r10                R10.x default (viral/bacterial/medium genomes up to ~500M; e=11, w=2)\n");
+			fprintf(fp_help, "        r10large           R10.x large/mammalian genomes (e.g. human; e=13, w=4)\n");
+			fprintf(fp_help, "      Rawsamble (R10.x all-vs-all overlapping) presets:\n");
+			fprintf(fp_help, "        r10ava             R10.x all-vs-all overlapping\n");
+			fprintf(fp_help, "        r10ava-sensitive   R10.x sensitive overlapping\n");
+			fprintf(fp_help, "        r10ava-viral       R10.x viral overlapping\n");
+			fprintf(fp_help, "        r10ava-large       R10.x large-genome overlapping\n");
+			fprintf(fp_help, "      (See --help-legacy for R9.4, R10 t-test, and R9 Rawsamble presets.)\n");
 
-		fprintf(fp_help, "\n  Seeding:\n");
-		fprintf(fp_help, "    --q-mid-occ INT1[,INT2]   k-mer occurrence bounds [%d,%d]\n", opt.min_mid_occ, opt.max_mid_occ);
+			fprintf(fp_help, "\n  Input/Output:\n");
+			fprintf(fp_help, "    -o FILE           output file [stdout]\n");
+			fprintf(fp_help, "    -t INT            number of threads [%d]\n", n_threads);
+			fprintf(fp_help, "    --io-thread INT   I/O threads for S/BLOW5 (must be < -t) [%d]\n", io_n_threads);
+			fprintf(fp_help, "    -K NUM            minibatch size [500M]\n");
 
-		fprintf(fp_help, "\n  Chaining:\n");
-		fprintf(fp_help, "    --min-events INT       min events per chunk before chaining [%u]\n", opt.min_events);
-		fprintf(fp_help, "    --bw INT               max gap in chain [%d]\n", opt.bw);
-		fprintf(fp_help, "    --max-target-gap INT   max reference gap in chain [%d]\n", opt.max_target_gap_length);
-		fprintf(fp_help, "    --max-query-gap INT    max query gap in chain [%d]\n", opt.max_query_gap_length);
-		fprintf(fp_help, "    --min-anchors INT      min anchors per chain [%d]\n", opt.min_num_anchors);
-		fprintf(fp_help, "    --min-score INT        min chain score [%d]\n", opt.min_chaining_score);
-		fprintf(fp_help, "    --best-chains INT      secondary chains to keep [%d]\n", opt.best_n);
-		fprintf(fp_help, "    --chain-gap-scale FLOAT     gap penalty scale [%g]\n", opt.chain_gap_scale);
-		fprintf(fp_help, "    --chain-skip-scale FLOAT    skip penalty scale [%g]\n", opt.chain_skip_scale);
-		fprintf(fp_help, "    --primary-ratio FLOAT  [Advanced] primary chain coverage ratio [%g]\n", opt.mask_level);
-		fprintf(fp_help, "    --primary-length INT   [Advanced] primary chain coverage length [%d]\n", opt.mask_len);
-		fprintf(fp_help, "    --max-skips INT        [Advanced] stop after INT iterations w/o improvement [%d]\n", opt.max_num_skips);
-		fprintf(fp_help, "    --max-iterations INT   [Advanced] max predecessor anchors to check [%d]\n", opt.max_chain_iter);
-		fprintf(fp_help, "    --rmq                  [Advanced] use RMQ chaining (faster, less accurate)\n");
-		fprintf(fp_help, "    --rmq-inner-dist INT   [Advanced] RMQ inner distance [%d]\n", opt.rmq_inner_dist);
-		fprintf(fp_help, "    --rmq-size-cap INT     [Advanced] RMQ cap size [%d]\n", opt.rmq_size_cap);
-		fprintf(fp_help, "    --bw-long INT          [Advanced] long gap re-chaining threshold (>--bw to enable) [%d]\n", opt.bw_long);
+			fprintf(fp_help, "\n  Pore Model:\n");
+			fprintf(fp_help, "    -p FILE              pore model file []\n");
+			fprintf(fp_help, "    -k INT               k-mer size in the pore model [%d] (9 for R10, 6 for R9.4)\n", ipt.k);
+			fprintf(fp_help, "    --level_column INT   0-based column for mean values in pore file [%d]\n", ipt.lev_col);
 
-		fprintf(fp_help, "\n  Mapping:\n");
-		fprintf(fp_help, "    --max-chunks INT       stop after INT chunks if unmapped [%u]\n", opt.max_num_chunk);
-		fprintf(fp_help, "    --min-mapq INT         report mapping if MAPQ > INT [%d]\n", opt.min_mapq);
-		fprintf(fp_help, "    --disable-adaptive     process entire signal (no early stopping)\n");
+			fprintf(fp_help, "\n  Indexing:\n");
+			fprintf(fp_help, "    -d FILE        dump index to FILE (strongly recommended before mapping) []\n");
+			fprintf(fp_help, "    -e INT         number of extrema/events packed per seed [%d] (also applies during mapping)\n", ipt.e);
+			fprintf(fp_help, "    -w INT         reference seed-selection window size [%d]\n", ipt.w);
+			fprintf(fp_help, "    --store-sig    store reference signal in index (required for DTW alignment)\n");
+			fprintf(fp_help, "    --sig-target   reference contains signal values instead of bases (for overlapping)\n");
 
-		fprintf(fp_help, "\n  Signal Alignment (DTW, as introduced in RawAlign):\n");
-		fprintf(fp_help, "    --dtw-evaluate-chains        score chains using DTW alignment [%s]\n", opt.flag & RI_M_DTW_EVALUATE_CHAINS? "yes" : "no");
-		fprintf(fp_help, "                                 (index must be built with --store-sig)\n");
-		fprintf(fp_help, "    --dtw-output-cigar           include CIGAR string in output [%s]\n", opt.flag & RI_M_DTW_OUTPUT_CIGAR? "yes" : "no");
-		fprintf(fp_help, "    --dtw-border-constraint STR  alignment scope: global, sparse, local [%s]\n", ri_maptopt_dtw_mode_to_string(opt.dtw_border_constraint));
-		fprintf(fp_help, "    --dtw-fill-method STR        matrix computation: full, banded[=FRAC] [banded]\n");
-		fprintf(fp_help, "    --dtw-match-bonus FLOAT      match score bonus [%g]\n", opt.dtw_match_bonus);
-		fprintf(fp_help, "    --dtw-min-score FLOAT        min DTW score to report alignment [%g]\n", opt.dtw_min_score);
+			fprintf(fp_help, "\n  Seeding & Probing:\n");
+			fprintf(fp_help, "    --probe-budget INT        max boundary-flip probe seeds per query seed (0 disables) [%d]\n", opt.probe_budget);
+			fprintf(fp_help, "    --probe-margin FLOAT      max distance to a bucket edge to allow a boundary flip [%g]\n", opt.probe_margin);
+			fprintf(fp_help, "    --q-mid-occ INT1[,INT2]   min/max seed occurrence cutoff for filtering repeats [%d,%d]\n", opt.min_mid_occ, opt.max_mid_occ);
 
-		fprintf(fp_help, "\n  Nanopore Device:\n");
-		fprintf(fp_help, "    --bp-per-sec INT       translocation speed in bp/s [%u]\n", opt.bp_per_sec);
-		fprintf(fp_help, "    --sample-rate INT      sampling rate in Hz [%u]\n", opt.sample_rate);
-		fprintf(fp_help, "    --chunk-size INT       samples per chunk [%u]\n", opt.chunk_size);
+			fprintf(fp_help, "\n  Chaining:\n");
+			fprintf(fp_help, "    --bw INT                   max gap in chain [%d]\n", opt.bw);
+			fprintf(fp_help, "    --max-target-gap INT       max reference gap in chain [%d]\n", opt.max_target_gap_length);
+			fprintf(fp_help, "    --max-query-gap INT        max query gap in chain [%d]\n", opt.max_query_gap_length);
+			fprintf(fp_help, "    --min-anchors INT          min anchors per chain [%d]\n", opt.min_num_anchors);
+			fprintf(fp_help, "    --min-score INT            min chain score [%d]\n", opt.min_chaining_score);
+			fprintf(fp_help, "    --best-chains INT          secondary chains to keep [%d]\n", opt.best_n);
+			fprintf(fp_help, "    --chain-gap-scale FLOAT    gap penalty scale [%g]\n", opt.chain_gap_scale);
+			fprintf(fp_help, "    --chain-skip-scale FLOAT   skip penalty scale [%g]\n", opt.chain_skip_scale);
 
-		fprintf(fp_help, "\n  Signal Segmentation:\n");
-		fprintf(fp_help, "    --seg-window-length1 INT   short detector window (ttest) [%u]\n", opt.window_length1);
-		fprintf(fp_help, "    --seg-window-length2 INT   long detector window (ttest) [%u]\n", opt.window_length2);
-		fprintf(fp_help, "    --seg-threshold1 FLOAT     peak threshold for short window (ttest) [%g]\n", opt.threshold1);
-		fprintf(fp_help, "    --seg-threshold2 FLOAT     peak threshold for long window (ttest) [%g]\n", opt.threshold2);
-		fprintf(fp_help, "    --seg-peak-height FLOAT    min peak prominence (ttest) [%g]\n", opt.peak_height);
-		fprintf(fp_help, "    --min-seg-length INT       skip segments shorter than INT [%u]\n", opt.min_segment_length);
-		fprintf(fp_help, "    --max-seg-length INT       skip segments longer than INT [%u]\n", opt.max_segment_length);
+			fprintf(fp_help, "\n  Mapping & Decision:\n");
+			fprintf(fp_help, "    --chunk-size INT              raw signal samples processed per streaming chunk [%u]\n", opt.chunk_size);
+			fprintf(fp_help, "    --max-chunks INT              stop after INT chunks if still unmapped [%u]\n", opt.max_num_chunk);
+			fprintf(fp_help, "    --min-mapq INT                min MAPQ to report mapping (when end floor is unset) [%d]\n", opt.min_mapq);
+			fprintf(fp_help, "    --w-threshold FLOAT           adaptive decision confidence threshold [%g]\n", opt.w_threshold);
+			fprintf(fp_help, "    --mapq-floors C1,C2,C3,END    min MAPQ required at chunks 1, 2, 3+, and read end [%d,%d,%d,%d]\n", opt.mapq_floor_c1, opt.mapq_floor_c2, opt.mapq_floor_c3, opt.mapq_floor_end);
+			fprintf(fp_help, "    --disable-adaptive            process entire signal (no early stopping)\n");
 
-		fprintf(fp_help, "\n  External Segmentation:\n");
-		fprintf(fp_help, "    --peaks-file FILE   use pre-computed peak positions from FILE\n");
-		fprintf(fp_help, "                        Bypasses t-test peak detection; event generation still runs.\n");
-		fprintf(fp_help, "                        Format: read_id<TAB>peak1 peak2 ... peakN\n");
-		fprintf(fp_help, "    --events-file FILE  use pre-computed event values from FILE\n");
-		fprintf(fp_help, "                        Completely bypasses the event detection pipeline.\n");
-		fprintf(fp_help, "                        Format: read_id<TAB>ev1 ev2 ... evN\n");
-		fprintf(fp_help, "    --events-pos-file FILE  end sample position of each event in --events-file; maps them chunk by chunk\n");
-		fprintf(fp_help, "    --moves-file FILE   use dorado move table data from FILE\n");
-		fprintf(fp_help, "                        Converts move boundaries to segmentation peaks.\n");
-		fprintf(fp_help, "                        Format: read_id<TAB>mv:B:c,STRIDE,0,1,...<TAB>ts:i:OFFSET\n");
-		fprintf(fp_help, "                        Use test/scripts/extract_moves_from_bam.sh to generate this file.\n");
-		fprintf(fp_help, "    --skip-first-events INT  skip the first INT events [%u] (auto-set to 1 with --moves-file)\n", opt.skip_first_events);
-		fprintf(fp_help, "    --no-index-ext-data  load --peaks-file/--events-file/--moves-file fully into memory at startup\n");
-		fprintf(fp_help, "                         instead of building a per-read offset index. The default (no flag) scans\n");
-		fprintf(fp_help, "                         the file once to record (read_id -> byte offset) and loads only the reads\n");
-		fprintf(fp_help, "                         needed by the current pipeline batch via fseek+parse, freeing each batch\n");
-		fprintf(fp_help, "                         after use. Indexing keeps memory bounded for large external files; full\n");
-		fprintf(fp_help, "                         load avoids the per-batch fseek overhead but requires the entire parsed\n");
-		fprintf(fp_help, "                         dataset to fit in RAM. Both paths produce identical mapping output.\n");
-		fprintf(fp_help, "    Note: --peaks-file, --events-file, and --moves-file are mutually exclusive.\n");
+			fprintf(fp_help, "\n  Signal Segmentation:\n");
+			fprintf(fp_help, "    --seg-method STR     signal segmentation method: persistence or ttest [%s]\n", opt.seg_method == RI_SEG_PERSISTENCE ? "persistence" : "ttest");
+			fprintf(fp_help, "    --tv-lambda FLOAT    total-variation denoising strength (persistence mode) [%g]\n", opt.tv_lambda);
+			fprintf(fp_help, "    --pers-delta FLOAT   min peak-to-valley prominence to keep an extremum [%g]\n", opt.pers_delta);
 
-		fprintf(fp_help, "\n  Sequence Until (real-time abundance estimation):\n");
-		fprintf(fp_help, "    --sequence-until       activate Sequence Until mode\n");
-		fprintf(fp_help, "    --threshold FLOAT      outlier distance threshold [%g]\n", opt.t_threshold);
-		fprintf(fp_help, "    --n-samples INT        previous estimations to compare [%u]\n", opt.tn_samples);
-		fprintf(fp_help, "    --test-frequency INT   re-estimate every INT reads [%u]\n", opt.ttest_freq);
-		fprintf(fp_help, "    --min-reads INT        min reads before first estimate [%u]\n", opt.tmin_reads);
+			fprintf(fp_help, "\n  Signal Alignment (DTW, as introduced in RawAlign):\n");
+			fprintf(fp_help, "    --dtw-evaluate-chains        score chains using DTW alignment [no] (requires --store-sig)\n");
+			fprintf(fp_help, "    --dtw-output-cigar           include CIGAR string in output [no]\n");
+			fprintf(fp_help, "    --dtw-border-constraint STR  alignment scope: global, sparse, local [sparse]\n");
+			fprintf(fp_help, "    --dtw-fill-method STR        matrix computation: full, banded[=FRAC] [banded]\n");
+			fprintf(fp_help, "    --dtw-match-bonus FLOAT      match score bonus [%g]\n", opt.dtw_match_bonus);
+			fprintf(fp_help, "    --dtw-min-score FLOAT        min DTW score to report alignment [%g]\n", opt.dtw_min_score);
+
+
+			fprintf(fp_help, "\n  Sequence Until (real-time abundance estimation):\n");
+			fprintf(fp_help, "    --sequence-until       activate Sequence Until mode\n");
+			fprintf(fp_help, "    --threshold FLOAT      outlier distance threshold [%g]\n", opt.t_threshold);
+			fprintf(fp_help, "    --n-samples INT        previous estimations to compare [%u]\n", opt.tn_samples);
+			fprintf(fp_help, "    --test-frequency INT   re-estimate every INT reads [%u]\n", opt.ttest_freq);
+			fprintf(fp_help, "    --min-reads INT        min reads before first estimate [%u]\n", opt.tmin_reads);
 
 #ifndef NGRPCRH
-		fprintf(fp_help, "\n  Live Streaming (MinKNOW/Icarust):\n");
-		fprintf(fp_help, "    --live                 enable real-time gRPC streaming from MinKNOW/Icarust\n");
-		fprintf(fp_help, "    --live-host STR        gRPC server hostname [localhost]\n");
-		fprintf(fp_help, "    --live-port INT        gRPC server port [10001]\n");
-		fprintf(fp_help, "    --live-first-channel INT  first channel to monitor, 1-indexed [1]\n");
-		fprintf(fp_help, "    --live-last-channel INT   last channel to monitor, 1-indexed [512]\n");
-		fprintf(fp_help, "    --live-tls             use TLS encryption (for real MinKNOW)\n");
-		fprintf(fp_help, "    --live-tls-cert FILE   path to CA certificate for TLS\n");
-		fprintf(fp_help, "    --live-duration INT    run for INT seconds, 0 = until experiment ends [0]\n");
-		fprintf(fp_help, "    --live-debug           print chunk metadata to stderr (no mapping)\n");
-		fprintf(fp_help, "    --live-no-sig-filter   disable 30-200 pA signal filter in streaming\n");
-		fprintf(fp_help, "    --live-uncalibrated    request uncalibrated data, apply per-channel cal\n");
+			fprintf(fp_help, "\n  Live Streaming (MinKNOW/Icarust):\n");
+			fprintf(fp_help, "    --live                    enable real-time gRPC streaming from MinKNOW/Icarust\n");
+			fprintf(fp_help, "    --live-host STR           gRPC server hostname [localhost]\n");
+			fprintf(fp_help, "    --live-port INT           gRPC server port [10001]\n");
+			fprintf(fp_help, "    --live-first-channel INT  first channel to monitor, 1-indexed [1]\n");
+			fprintf(fp_help, "    --live-last-channel INT   last channel to monitor, 1-indexed [512]\n");
+			fprintf(fp_help, "    --live-tls                use TLS encryption (for real MinKNOW)\n");
+			fprintf(fp_help, "    --live-tls-cert FILE      path to CA certificate for TLS\n");
+			fprintf(fp_help, "    --live-duration INT       run for INT seconds, 0 = until experiment ends [0]\n");
+			fprintf(fp_help, "    --live-debug              print chunk metadata to stderr (no mapping)\n");
+			fprintf(fp_help, "    --live-no-sig-filter      disable 30-200 pA signal filter in streaming\n");
+			fprintf(fp_help, "    --live-uncalibrated       request uncalibrated data, apply per-channel cal\n");
 #endif
+		}
 
-		fprintf(fp_help, "\n  Input/Output:\n");
-		fprintf(fp_help, "    -o FILE      output file [stdout]\n");
-		fprintf(fp_help, "    -t INT       number of threads [%d]\n", n_threads);
-		fprintf(fp_help, "    --io-thread INT   I/O threads for S/BLOW5 (must be < -t) [%d]\n", io_n_threads);
-		fprintf(fp_help, "    -K NUM       minibatch size [500M]\n");
+		if (help_mode & 2) {
+			fprintf(fp_help, "\nAdvanced Options (combine with -x <preset> to inspect preset defaults):\n");
 
-		fprintf(fp_help, "\n  Presets:\n");
-		fprintf(fp_help, "    -x STR       preset (applied before other options) []\n");
-		fprintf(fp_help, "      Mapping presets:\n");
-		fprintf(fp_help, "        viral       small viral genomes (<10M)\n");
-		fprintf(fp_help, "        sensitive   small genomes (<500M, default accuracy)\n");
-		fprintf(fp_help, "        fast        large genomes (500M-5G, faster)\n");
-		fprintf(fp_help, "        faster      very large genomes (>5G, uses minimizers)\n");
-		fprintf(fp_help, "        r10         R10.x chemistry, sensitive shape (equivalent to -x sensitive --r10)\n");
-		fprintf(fp_help, "        r10fast     R10.x chemistry, fast shape (tuned for human R10 references)\n");
-		fprintf(fp_help, "      Rawsamble (overlapping) presets:\n");
-		fprintf(fp_help, "        ava            all-vs-all overlapping (default for Rawsamble)\n");
-		fprintf(fp_help, "        ava-sensitive  more sensitive overlapping\n");
-		fprintf(fp_help, "        ava-viral      overlapping for viral genomes\n");
-		fprintf(fp_help, "        ava-large      overlapping for large genomes (>10G)\n");
-		fprintf(fp_help, "        r10ava            R10.x chemistry, ava shape\n");
-		fprintf(fp_help, "        r10ava-sensitive  R10.x chemistry, ava-sensitive shape\n");
-		fprintf(fp_help, "        r10ava-viral      R10.x chemistry, ava-viral shape\n");
-		fprintf(fp_help, "        r10ava-large      R10.x chemistry, ava-large shape\n");
-		fprintf(fp_help, "    --depletion  high-precision mode for contamination/abundance analysis\n");
-		fprintf(fp_help, "    --r10        backward-compat alias for `-x r10`\n");
+			fprintf(fp_help, "  Indexing (Advanced):\n");
+			fprintf(fp_help, "    -q INT                    quantization bits [%d] (mutually exclusive with --n-buckets)\n", ipt.q);
+			fprintf(fp_help, "    --n-buckets INT           number of quantization buckets [%d] (mutually exclusive with -q)\n", ipt.n_buckets);
+			fprintf(fp_help, "    --fine-min FLOAT          lower bound of fine quantization range [%g]\n", ipt.fine_min);
+			fprintf(fp_help, "    --fine-max FLOAT          upper bound of fine quantization range [%g]\n", ipt.fine_max);
+			fprintf(fp_help, "    --fine-range FLOAT        fraction of buckets inside the fine range [%g]\n", ipt.fine_range);
+			fprintf(fp_help, "    --sig-diff INT            skip events if quantized change <= INT [%d] (-1 disables)\n", ipt.diff);
+			fprintf(fp_help, "    --seed-encoding INT       extrema normalization before hashing: 0=raw, 1=window-centered, 2=zscore, 3=step-diff [%d]\n", ipt.hash_mode);
+			fprintf(fp_help, "    --peak-valley-quant INT   separate peak/valley quantization table (0=off, 1-4=built-in tables) [%d]\n", ipt.tc_quant);
+			fprintf(fp_help, "    --robust-seeds            pick the seed furthest from bucket edges in each reference w-window [%s]\n", ((ipt.flag & RI_I_MARGINSEL) && !(ipt.flag & RI_I_MARGINBLK)) ? "yes" : "no");
+			fprintf(fp_help, "    --no-robust-seeds         disable robust seed selection (use standard min-hash minimizers)\n");
+			fprintf(fp_help, "    --robust-seeds-block      disjoint-block variant of --robust-seeds [%s]\n", (ipt.flag & RI_I_MARGINBLK) ? "yes" : "no");
 
-		fprintf(fp_help, "\n  Debug/Logging:\n");
-		fprintf(fp_help, "    --out-quantize              output quantized signal values (no mapping performed)\n");
-		fprintf(fp_help, "    --no-event-detection        skip t-test segmentation (use with external segmentation data)\n");
-		fprintf(fp_help, "    --log-anchors               log seed/anchor positions to stderr\n");
-		fprintf(fp_help, "    --log-num-anchors           log anchor counts per read to stderr\n");
-		fprintf(fp_help, "    --output-chains             log chain details to stderr\n");
-		fprintf(fp_help, "    --debug-read STR            print detailed diagnostics for a specific read\n");
-		fprintf(fp_help, "    --dtw-log-scores            log DTW alignment scores to stderr\n");
-		fprintf(fp_help, "    --no-chainingscore-filtering   disable chain score filtering\n");
+			fprintf(fp_help, "\n  Seeding & Probing (Advanced):\n");
+			fprintf(fp_help, "    --query-all-seeds         query every seed against a w>0 index instead of query minimizers [%s]\n", opt.q_no_min ? "yes" : "no");
+			fprintf(fp_help, "    --no-query-all-seeds      use query minimizers matching the index window w\n");
+			fprintf(fp_help, "    --probe-occ-divisor INT   divide repeat cutoff for multi-flip probes (0 disables) [%d]\n", opt.probe_occ_div);
+			fprintf(fp_help, "    --max-chunk-anchors INT   rarest-first cap on anchors per 400 bp chunk (0 disables) [%d]\n", opt.anchor_budget);
+			fprintf(fp_help, "    --idf-weight FLOAT        downweight repetitive seeds by inverse frequency (0 disables) [%g]\n", opt.idf_weight);
+
+			fprintf(fp_help, "\n  Chaining (Advanced):\n");
+			fprintf(fp_help, "    --min-events INT          min events per chunk before chaining [%u]\n", opt.min_events);
+			fprintf(fp_help, "    --primary-ratio FLOAT     primary chain coverage ratio [%g]\n", opt.mask_level);
+			fprintf(fp_help, "    --primary-length INT      primary chain coverage length [%d]\n", opt.mask_len);
+			fprintf(fp_help, "    --max-skips INT           stop after INT iterations without improvement [%d]\n", opt.max_num_skips);
+			fprintf(fp_help, "    --max-iterations INT      max predecessor anchors to inspect [%d]\n", opt.max_chain_iter);
+			fprintf(fp_help, "    --rmq                     use RMQ chaining (faster, less accurate)\n");
+			fprintf(fp_help, "    --rmq-inner-dist INT      RMQ inner distance [%d]\n", opt.rmq_inner_dist);
+			fprintf(fp_help, "    --rmq-size-cap INT        RMQ cap size [%d]\n", opt.rmq_size_cap);
+			fprintf(fp_help, "    --bw-long INT             long-gap re-chaining threshold (>--bw to enable) [%d]\n", opt.bw_long);
+
+			fprintf(fp_help, "\n  Mapping & Decision (Advanced):\n");
+			fprintf(fp_help, "    --runner-up-ratio         compare best chain to runner-up (1 - s2/s1) instead of mean score [%s]\n", opt.use_s2_ratio ? "yes" : "no");
+			fprintf(fp_help, "    --no-runner-up-ratio      revert to mean-chain score ratio in decision rule\n");
+			fprintf(fp_help, "    --speed-invariant FLOAT   per-read speed-invariant coordinate scaling (0=off, 1=full) [%g]\n", opt.speed_inv);
+			fprintf(fp_help, "    --bp-per-sec INT          prior/fallback translocation speed in bp/s (inferred per read when --speed-invariant>0) [%u]\n", opt.bp_per_sec);
+			fprintf(fp_help, "    --sample-rate INT         prior/fallback sampling rate in Hz (used with --bp-per-sec) [%u]\n", opt.sample_rate);
+			fprintf(fp_help, "    --chunk-overlap INT       carry signal tail across chunks (0=off, 1=auto e+2 extrema, >1=samples) [%u]\n", opt.chunk_overlap);
+			fprintf(fp_help, "    --alt-drop FLOAT          secondary-chain MAPQ drop factor [%g]\n", opt.alt_drop);
+			fprintf(fp_help, "    --w-besta FLOAT           decision weight: best anchor count [%g]\n", opt.w_besta);
+			fprintf(fp_help, "    --w-bestma FLOAT          decision weight: best/mean anchor ratio [%g]\n", opt.w_bestma);
+			fprintf(fp_help, "    --w-bestq FLOAT           decision weight: best MAPQ [%g]\n", opt.w_bestq);
+			fprintf(fp_help, "    --w-bestmq FLOAT          decision weight: best/mean MAPQ ratio [%g]\n", opt.w_bestmq);
+			fprintf(fp_help, "    --w-bestmc FLOAT          decision weight: chain score separation ratio [%g]\n", opt.w_bestmc);
+
+			fprintf(fp_help, "\n  Signal Segmentation (Advanced):\n");
+			fprintf(fp_help, "    --robust-norm             activity-gated block normalization with stall/drift handling [%s]\n", opt.norm_mode ? "yes" : "no");
+			fprintf(fp_help, "    --no-robust-norm          revert to legacy per-chunk/read MAD z-normalization\n");
+			fprintf(fp_help, "    --tv-speed-scale FLOAT    scale denoising up for slower-than-normal reads (0=off, 1=linear) [%g]\n", opt.tv_speed_scale);
+			fprintf(fp_help, "    --tv-pivot FLOAT          samples/base threshold above which --tv-speed-scale activates [%g]\n", opt.tv_pivot);
+			fprintf(fp_help, "    --pers-delta2 FLOAT       optional secondary persistence threshold (0 disables) [%g]\n", opt.pers_delta2);
+			fprintf(fp_help, "    --min-seg-length INT      skip segments shorter than INT [%u]\n", opt.min_segment_length);
+			fprintf(fp_help, "    --max-seg-length INT      skip segments longer than INT [%u]\n", opt.max_segment_length);
+
+			fprintf(fp_help, "\n  External Segmentation:\n");
+			fprintf(fp_help, "    --peaks-file FILE         pre-computed peak positions (read_id<TAB>peak1 peak2 ...)\n");
+			fprintf(fp_help, "    --events-file FILE        pre-computed event values (read_id<TAB>ev1 ev2 ...)\n");
+			fprintf(fp_help, "    --events-pos-file FILE    end sample position of each event in --events-file (chunk-by-chunk mapping)\n");
+			fprintf(fp_help, "    --moves-file FILE         dorado move table (read_id<TAB>mv:B:c,STRIDE,...<TAB>ts:i:OFFSET)\n");
+			fprintf(fp_help, "    --skip-first-events INT   skip first INT events [%u] (auto-set to 1 with --moves-file)\n", opt.skip_first_events);
+			fprintf(fp_help, "    --no-index-ext-data       load external peaks/events/moves fully into RAM at startup\n");
+			fprintf(fp_help, "    Note: --peaks-file, --events-file, and --moves-file are mutually exclusive.\n");
+
+			fprintf(fp_help, "\n  Debug/Logging:\n");
+			fprintf(fp_help, "    --out-quantize                 output quantized signal values (no mapping performed)\n");
+			fprintf(fp_help, "    --no-event-detection           skip event detection (use with external segmentation data)\n");
+			fprintf(fp_help, "    --log-anchors                  log seed/anchor positions to stderr\n");
+			fprintf(fp_help, "    --log-num-anchors              log anchor counts per read to stderr\n");
+			fprintf(fp_help, "    --output-chains                log chain details to stderr\n");
+			fprintf(fp_help, "    --debug-read STR               print detailed diagnostics for a specific read\n");
+			fprintf(fp_help, "    --dtw-log-scores               log DTW alignment scores to stderr\n");
+			fprintf(fp_help, "    --no-chainingscore-filtering   disable chain score filtering\n");
+		}
+
+		if (help_mode & 4) {
+			fprintf(fp_help, "\nLegacy Options (R9.4 chemistry, t-test segmentation, and backward-compatible presets):\n");
+
+			fprintf(fp_help, "  Legacy Presets:\n");
+			fprintf(fp_help, "    -x r9              legacy R9.4 standard genomes (<500M; k=6, e=8, w=2, ttest)\n");
+			fprintf(fp_help, "    -x r9small         legacy R9.4 small/viral genomes (<10M; k=6, e=6, ttest)\n");
+			fprintf(fp_help, "    -x r9large         legacy R9.4 large genomes (500M-5G; k=6, n_buckets=12, ttest)\n");
+			fprintf(fp_help, "    -x r9faster        legacy R9.4 very large genomes (>5G; k=6, e=11, w=3, ttest)\n");
+			fprintf(fp_help, "    -x r10-ttest       legacy R10.x t-test segmentation (k=9, e=8, w=2, n_buckets=8)\n");
+			fprintf(fp_help, "    -x r10large-ttest  legacy R10.x large-genome t-test (k=9, e=8, w=2, n_buckets=12)\n");
+			fprintf(fp_help, "    -x ava             legacy R9.4 all-vs-all overlapping (Rawsamble)\n");
+			fprintf(fp_help, "    -x ava-sensitive   legacy R9.4 sensitive overlapping\n");
+			fprintf(fp_help, "    -x ava-viral       legacy R9.4 viral overlapping\n");
+			fprintf(fp_help, "    -x ava-large       legacy R9.4 large-genome overlapping (>10G)\n");
+			fprintf(fp_help, "    --r10              backward-compat alias for `-x r10`\n");
+			fprintf(fp_help, "    Preset aliases: sensitive -> r10; fast, r10fast -> r10large\n");
+
+			fprintf(fp_help, "\n  Legacy T-Test Signal Segmentation (use with -x r9*, -x r10-ttest, or --seg-method ttest):\n");
+			fprintf(fp_help, "    --seg-method ttest         switch segmentation to Welch's t-test [%s]\n", opt.seg_method == RI_SEG_TTEST ? "active" : "inactive");
+			fprintf(fp_help, "    --seg-window-length1 INT   short detector window [%u]\n", opt.window_length1);
+			fprintf(fp_help, "    --seg-window-length2 INT   long detector window [%u]\n", opt.window_length2);
+			fprintf(fp_help, "    --seg-threshold1 FLOAT     peak threshold for short window [%g]\n", opt.threshold1);
+			fprintf(fp_help, "    --seg-threshold2 FLOAT     peak threshold for long window [%g]\n", opt.threshold2);
+			fprintf(fp_help, "    --seg-peak-height FLOAT    min peak prominence [%g]\n", opt.peak_height);
+			fprintf(fp_help, "    --min-seg-length INT       skip segments shorter than INT [%u]\n", opt.min_segment_length);
+			fprintf(fp_help, "    --max-seg-length INT       skip segments longer than INT [%u]\n", opt.max_segment_length);
+
+			fprintf(fp_help, "\n  Legacy Device Speed (required by t-test for bp coordinate scaling):\n");
+			fprintf(fp_help, "    --bp-per-sec INT           translocation speed in bp/s [%u]\n", opt.bp_per_sec);
+			fprintf(fp_help, "    --sample-rate INT          sampling rate in Hz [%u]\n", opt.sample_rate);
+		}
+
+		if (help_mode == 1) {
+			fprintf(fp_help, "\nRun with --help-advanced (tuning/external/debug), --help-legacy (R9.4/t-test), or --help-all.\n");
+		}
 
 		return fp_help == stdout? 0 : 1;
 	}

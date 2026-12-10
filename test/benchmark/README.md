@@ -118,7 +118,6 @@ Steps 1–2 are only needed if you don't already have a small POD5 dataset.
 ## Step-by-Step Examples
 
 The examples below use E. coli R10.4.1 data as an example.
-For R9.4.1, see [R9.4.1 Example](#r941-example-ecoli).
 
 > **All paths below are placeholders.** Replace them with your actual paths.
 > The scripts work from any directory when given absolute paths.
@@ -457,7 +456,6 @@ bash ${SCRIPTS}/6_run_rawhash2_eval.sh \
 
 | Chemistry | Level table | Notes |
 |-----------|-------------|-------|
-| R9.4.1 | `extern/local_kmer_models/r94_means_only.txt` | 2-column (kmer, level_mean) |
 | R10.4.1 | `extern/local_kmer_models/uncalled_r1041_model_only_means.txt` | 2-column (kmer, level_mean) |
 
 > **Important:** Remora's `load_kmer_table()` requires exactly 2 columns
@@ -465,31 +463,6 @@ bash ${SCRIPTS}/6_run_rawhash2_eval.sh \
 
 ---
 
-## R9.4.1 Example (E. coli)
-
-```bash
-DATA_D2=/path/to/your/r94/data
-DORADO_R9=/path/to/dorado-0.9.2/bin/dorado
-PORE_R9=/path/to/rawhash2/extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model
-
-# Standard pipeline (HAC, unaligned):
-bash ${SCRIPTS}/2_create_small_pod5.sh -i ${DATA_D2}/pod5_files -n 4000
-bash ${SCRIPTS}/3_run_dorado.sh -b ${DORADO_R9} -m dna_r9.4.1_e8_hac@v3.3 -i ${DATA_D2}/small_pod5_files -o ${DATA_D2}/dorado_small -t 16
-bash ${SCRIPTS}/4_run_minimap2.sh -i ${DATA_D2}/dorado_small/reads.fasta -r ${DATA_D2}/ref.fa -o ${DATA_D2}/minimap2_small -t 8
-bash ${SCRIPTS}/5_run_rawhash2_baseline.sh -b ${RH2} -i ${DATA_D2}/small_pod5_files -r ${DATA_D2}/ref.fa -p ${PORE_R9} -g ${DATA_D2}/minimap2_small/true_mappings.paf -o ${DATA_D2}/v0_baseline -t 8
-
-# Refinement pipeline (SUP, reference-aligned):
-PORE_R9_MEANS=/path/to/rawhash2/extern/local_kmer_models/r94_means_only.txt
-bash ${SCRIPTS}/3_run_dorado.sh -b ${DORADO_R9} -m dna_r9.4.1_e8_sup@v3.3 -r ${DATA_D2}/ref.fa -i ${DATA_D2}/small_pod5_files -o ${DATA_D2}/dorado-0.9.2-small-sup -t 16
-bash ${SCRIPTS}/7_refine_moves_remora.sh -r -q 20 -b ${DATA_D2}/dorado-0.9.2-small-sup/reads.bam -p ${DATA_D2}/small_pod5_files -l ${PORE_R9_MEANS} -o ${DATA_D2}/dorado-0.9.2-small-sup
-```
-
-> **Note:** Omit `--r10` for R9.4.1 data. Use dorado 0.9.2 with explicit model names.
-> The refinement pipeline uses the 2-column `_means_only.txt` level table, not the
-> original 6-column `.model` file. The standard pipeline (v0 baseline) uses the full
-> `.model` file.
-
----
 
 ## Script Reference
 
@@ -515,7 +488,6 @@ bash scripts/5_run_rawhash2_baseline.sh -h
 
 | Chemistry | Dorado version | Dorado SUP model | Dorado HAC model | RawHash2 pore model | RawHash2 flag |
 |-----------|---------------|------------------|------------------|---------------------|---------------|
-| R9.4.1    | 0.9.2         | `dna_r9.4.1_e8_sup@v3.3` | `dna_r9.4.1_e8_hac@v3.3` | `extern/kmer_models/legacy/legacy_r9.4_180mv_450bps_6mer/template_median68pA.model` | *(none)* |
 | R10.4.1 (new) | 1.4.0    | `dna_r10.4.1_e8.2_400bps_sup@v5.2.0` | `hac` | `extern/local_kmer_models/uncalled_r1041_model_only_means.txt` | `--r10` |
 | R10.4.1 (old) | 0.9.2    | `dna_r10.4.1_e8.2_400bps_sup@v4.1.0` | `dna_r10.4.1_e8.2_400bps_hac@v4.1.0` | same as above | `--r10` |
 
@@ -523,7 +495,6 @@ bash scripts/5_run_rawhash2_baseline.sh -h
 > signal-to-base mapping). HAC is sufficient for standard v0 baseline evaluation.
 
 > **Level tables for Remora refinement** (script 7) must be 2-column files (kmer, level_mean):
-> - R9.4.1: `extern/local_kmer_models/r94_means_only.txt`
 > - R10.4.1: `extern/local_kmer_models/uncalled_r1041_model_only_means.txt`
 >
 > The full 6-column `.model` files are used by RawHash2 itself (scripts 5/6), not by Remora.

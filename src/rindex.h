@@ -44,6 +44,14 @@ typedef struct ri_idx_s{
 	float threshold1;
 	float threshold2;
 	float peak_height;
+	float tv_lambda;
+	float pers_delta;
+	float pers_delta2;
+	int32_t hash_mode;
+	int32_t tc_quant;
+	float ref_ext_per_bp;
+	uint64_t ref_ext_cnt;
+	uint64_t ref_bp_cnt;
 
 	float sample_per_base;
 	uint32_t bp_per_sec;

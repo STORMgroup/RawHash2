@@ -36,7 +36,7 @@ if [ ! -f "$BAM" ]; then
     exit 1
 fi
 
-samtools view "$BAM" | awk '{
+samtools view -F 0x900 "$BAM" | awk '{
     id = $1
     mv = ""
     ts = ""

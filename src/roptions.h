@@ -14,6 +14,14 @@
 #define RI_I_REV_QUERY	0x40
 #define RI_I_OUT_QUANTIZE 0x80
 #define RI_I_NO_EVENT_DETECTION 0x100
+#define RI_I_PERSISTENCE 0x200
+#define RI_I_HASHMODE    0x2000
+#define RI_I_REFSTAT     0x4000
+#define RI_I_MARGINSEL   0x8000
+#define RI_I_MARGINBLK   0x10000
+
+#define RI_SEG_TTEST 0
+#define RI_SEG_PERSISTENCE 1
 
 #define RI_M_SEQUENCEUNTIL	0x1
 #define RI_M_RMQ			0x2
@@ -48,7 +56,8 @@ extern "C" {
 
 // indexing and mapping options
 typedef struct ri_idxopt_s{
-	short b, w, e, n, q, k, flag, lev_col;
+	short b, w, e, n, q, k, lev_col;
+	uint32_t flag;
 	int n_buckets;  /* number of distinct quantization buckets; q is derived as ceil(log2(n_buckets)) */
 	int64_t mini_batch_size;
 	uint64_t batch_size;
@@ -65,6 +74,13 @@ typedef struct ri_idxopt_s{
 	float sample_per_base;
 	uint32_t bp_per_sec;
 	uint32_t sample_rate;
+
+	int seg_method;
+	float tv_lambda;
+	float pers_delta;
+	float pers_delta2;
+	int hash_mode;
+	int tc_quant;
 
 } ri_idxopt_t;
 
@@ -137,11 +153,31 @@ typedef struct ri_mapopt_s{
 	float chn_rev_bump;
 
 	//Event detector options
+	int seg_method;
 	uint32_t window_length1;
 	uint32_t window_length2;
 	float threshold1;
 	float threshold2;
 	float peak_height;
+	float tv_lambda;
+	float pers_delta;
+	float pers_delta2;
+	int probe_budget;
+	float probe_margin;
+	int q_no_min;
+	float speed_inv;
+	uint32_t chunk_overlap;
+	float tv_speed_scale;
+	float tv_pivot;
+	int anchor_budget;
+	int probe_occ_div;
+	float idf_weight;
+	int mapq_floor_c1;
+	int mapq_floor_c2;
+	int mapq_floor_c3;
+	int mapq_floor_end;
+	int use_s2_ratio;
+	int norm_mode;
 
 	//Segment length filtering for gen_events()
 	uint32_t min_segment_length;  // minimum segment length (skip shorter segments, 0 = no min filter)

@@ -85,7 +85,12 @@ static mm128_t *collect_seed_hits(void *km,
 								  const mm128_v *riv,
 								  uint32_t qlen,
 								  int64_t *n_seed_pos,
-								  int *rep_len)
+								  int *rep_len,
+								  int dedup,
+								  int32_t q_pos_shift,
+								  int anchor_budget,
+								  int probe_occ_div,
+								  float idf_weight)
 								//   int *n_seed_mini,
 								//   uint64_t **seed_mini)
 {
@@ -95,12 +100,22 @@ static mm128_t *collect_seed_hits(void *km,
 	uint32_t mask_pos = (1ULL<<31)-1;
 	uint64_t mask_id_shift = (((1ULL<<RI_ID_SHIFT) - 1)<<RI_ID_SHIFT)>>RI_POS_SHIFT;
 
-	seed_hits0 = ri_collect_matches(km, &n_seed_m, qlen, max_occ, max_max_occ, dist, ri, riv, n_seed_pos, rep_len);
+	seed_hits0 = ri_collect_matches(km, &n_seed_m, qlen, max_occ, max_max_occ, dist, ri, riv, n_seed_pos, rep_len, anchor_budget, probe_occ_div);
 	seed_hits = (mm128_t*)ri_kmalloc(km, (*n_seed_pos + reg->n_prev_anchors) * sizeof(mm128_t));
 	for (i = 0, *n_seed_pos = 0; i < n_seed_m; ++i) {
 		ri_seed_t *s_match = &seed_hits0[i];
 		const uint64_t *hits = s_match->cr;
 		uint32_t k;
+		uint32_t eff_span = s_match->q_span;
+		if (idf_weight > 0.0f && s_match->n > 0) {
+			float ref_m = (max_occ > 2) ? (float)max_occ : 64.0f;
+			float u_idf = log2f(ref_m / (float)s_match->n + 1.0f) / log2f(ref_m + 1.0f);
+			float mult = (1.0f - idf_weight) + idf_weight * (0.15f + 1.50f * u_idf);
+			int ws = (int)((float)s_match->q_span * mult + 0.5f);
+			if (ws < 3) ws = 3;
+			if (ws > 60) ws = 60;
+			eff_span = (uint32_t)ws;
+		}
 		for (k = 0; k < s_match->n; ++k) {
 			uint32_t is_self = 0, ref_pos = (uint32_t)(hits[k]>>RI_POS_SHIFT)&mask_pos;
 			mm128_t *p;
@@ -124,7 +139,9 @@ static mm128_t *collect_seed_hits(void *km,
 			// 	p->x = 1ULL<<63 | (hits[k]&mask_id_shift) | (rlen - (ref_pos + 1 - s_match->q_span) - 1);
 			// 	p->y = (uint64_t)s_match->seg_id << RI_SEED_SEG_SHIFT | (uint64_t)s_match->q_span << RI_ID_SHIFT | (uint32_t)((s_match->q_pos>>RI_POS_SHIFT)+reg->offset);
 			// }else{
-				p->y = (uint64_t)s_match->seg_id << RI_SEED_SEG_SHIFT | (uint64_t)s_match->q_span << RI_ID_SHIFT | (uint32_t)((s_match->q_pos>>RI_POS_SHIFT)+reg->offset);
+				int32_t qp_abs = (int32_t)(s_match->q_pos>>RI_POS_SHIFT) + (int32_t)reg->offset + q_pos_shift;
+				if (qp_abs < 0) qp_abs = 0;
+				p->y = (uint64_t)s_match->seg_id << RI_SEED_SEG_SHIFT | (uint64_t)eff_span << RI_ID_SHIFT | (uint32_t)qp_abs;
 			// }
 
 			if (s_match->is_tandem) p->y |= RI_SEED_TANDEM;
@@ -145,6 +162,15 @@ static mm128_t *collect_seed_hits(void *km,
 	double ssort_t = ri_realtime();
 	#endif
 	radix_sort_128x(seed_hits, seed_hits + *n_seed_pos);
+	if (*n_seed_pos > 1 && dedup) {
+		int64_t w = 1;
+		for (int64_t r = 1; r < *n_seed_pos; ++r) {
+			if (seed_hits[r].x == seed_hits[w - 1].x && (uint32_t)seed_hits[r].y == (uint32_t)seed_hits[w - 1].y)
+				continue;
+			seed_hits[w++] = seed_hits[r];
+		}
+		*n_seed_pos = w;
+	}
 	#ifdef PROFILERH
 	ri_seedsorttime += ri_realtime() - ssort_t;
 	#endif
@@ -278,8 +304,14 @@ void ri_map_frag(const ri_idx_t *ri,
 	#endif
 
 	float* events = NULL;
+	float *p_vals1 = NULL, *p_vals2 = NULL;
+	uint32_t *p_pos1 = NULL, *p_pos2 = NULL;
+	int8_t *p_typ1 = NULL, *p_typ2 = NULL;
+	uint32_t p_n1 = 0, p_n2 = 0;
+	int32_t q_pos_shift = 0;
 	const ri_ext_events_entry_t *ext_ev = ri_lookup_ext_events(opt->ext_events, qname);
 	const ri_ext_peaks_entry_t *ext_pk = ri_lookup_ext_peaks(opt->ext_peaks, qname);
+	int use_persistence = (!ext_ev && !ext_pk && (ri->flag & RI_I_PERSISTENCE));
 
 	if (ext_ev && reg->ext_chunked) {
 		const ri_ext_peaks_entry_t *pos = ri_lookup_ext_peaks(opt->ext_events_pos, qname);
@@ -293,11 +325,39 @@ void ri_map_frag(const ri_idx_t *ri,
 			events = (float*)ri_kmalloc(b->km, n_events * sizeof(float));
 			memcpy(events, ext_ev->events + a, n_events * sizeof(float));
 		}
+		if ((ri->flag & RI_I_PERSISTENCE) && events && n_events > 0) {
+			p_vals1 = (float*)ri_kmalloc(b->km, (size_t)n_events * sizeof(float));
+			p_pos1  = (uint32_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(uint32_t));
+			p_typ1  = (int8_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(int8_t));
+			p_n1 = ri_persistent_extrema(events, n_events, ri->pers_delta, p_pos1, p_vals1, p_typ1);
+			if (ri->pers_delta2 > 0.0f) {
+				p_vals2 = (float*)ri_kmalloc(b->km, (size_t)n_events * sizeof(float));
+				p_pos2  = (uint32_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(uint32_t));
+				p_typ2  = (int8_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(int8_t));
+				p_n2 = ri_persistent_extrema(events, n_events, ri->pers_delta2, p_pos2, p_vals2, p_typ2);
+			}
+			ri_kfree(b->km, events); events = NULL;
+			use_persistence = 1;
+		}
 	} else if (ext_ev) {
 		/* External events: copy into km-allocated buffer, skip detect_events entirely */
 		n_events = ext_ev->n_events;
 		events = (float*)ri_kmalloc(b->km, n_events * sizeof(float));
 		memcpy(events, ext_ev->events, n_events * sizeof(float));
+		if ((ri->flag & RI_I_PERSISTENCE) && events && n_events > 0) {
+			p_vals1 = (float*)ri_kmalloc(b->km, (size_t)n_events * sizeof(float));
+			p_pos1  = (uint32_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(uint32_t));
+			p_typ1  = (int8_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(int8_t));
+			p_n1 = ri_persistent_extrema(events, n_events, ri->pers_delta, p_pos1, p_vals1, p_typ1);
+			if (ri->pers_delta2 > 0.0f) {
+				p_vals2 = (float*)ri_kmalloc(b->km, (size_t)n_events * sizeof(float));
+				p_pos2  = (uint32_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(uint32_t));
+				p_typ2  = (int8_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(int8_t));
+				p_n2 = ri_persistent_extrema(events, n_events, ri->pers_delta2, p_pos2, p_vals2, p_typ2);
+			}
+			ri_kfree(b->km, events); events = NULL;
+			use_persistence = 1;
+		}
 	} else if (ext_pk) {
 		/* External peaks: normalize signal, remap indices, run gen_events.
 		 * When skip_first_events > 0 (default 1 for --moves-file), trim the
@@ -331,11 +391,141 @@ void ri_map_frag(const ri_idx_t *ri,
 		events = detect_events_with_ext_peaks(b->km, pk_s_len, pk_sig,
 			pk_peaks, pk_n_peaks,
 			opt->min_segment_length, opt->max_segment_length,
-			mean_sum, std_dev_sum, n_events_sum, &n_events);
+			mean_sum, std_dev_sum, n_events_sum, &n_events, opt->norm_mode);
 
 		if (adj_peaks) ri_kfree(b->km, adj_peaks);
+		if ((ri->flag & RI_I_PERSISTENCE) && events && n_events > 0) {
+			p_vals1 = (float*)ri_kmalloc(b->km, (size_t)n_events * sizeof(float));
+			p_pos1  = (uint32_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(uint32_t));
+			p_typ1  = (int8_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(int8_t));
+			p_n1 = ri_persistent_extrema(events, n_events, ri->pers_delta, p_pos1, p_vals1, p_typ1);
+			if (ri->pers_delta2 > 0.0f) {
+				p_vals2 = (float*)ri_kmalloc(b->km, (size_t)n_events * sizeof(float));
+				p_pos2  = (uint32_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(uint32_t));
+				p_typ2  = (int8_t*)ri_kmalloc(b->km, (size_t)n_events * sizeof(int8_t));
+				p_n2 = ri_persistent_extrema(events, n_events, ri->pers_delta2, p_pos2, p_vals2, p_typ2);
+			}
+			ri_kfree(b->km, events); events = NULL;
+			use_persistence = 1;
+		}
+	} else if (use_persistence) {
+		uint32_t ov_len = (opt->chunk_overlap > 0 && reg->tail_len > 0 && reg->tail_sig) ? reg->tail_len : 0;
+		float spb = (opt->sample_per_base > 0.0f) ? opt->sample_per_base : 1.0f;
+		float rho_ref = (ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : 0.48f;
+		float prev_spb = (reg->cum_extrema >= 8) ? ((float)reg->cum_samples / ((float)reg->cum_extrema / rho_ref)) : 0.0f;
+		uint32_t non_stall_samples = s_len;
+		int regime_reset = 0, is_stall_chunk = 0;
+		int is_full = (opt->flag & RI_M_NO_ADAPTIVE) ? 1 : 0;
+		if (ov_len > 0 || opt->tv_speed_scale > 0.0f || opt->norm_mode > 0) {
+			detect_events_persistence_ex(b->km, s_len, sig, reg->tail_sig, ov_len,
+				opt->tv_lambda, opt->tv_speed_scale, opt->tv_pivot, prev_spb, rho_ref, ri->pers_delta, ri->pers_delta2,
+				mean_sum, std_dev_sum, n_events_sum,
+				&p_vals1, &p_pos1, &p_typ1, &p_n1,
+				&p_vals2, &p_pos2, &p_typ2, &p_n2,
+				opt->norm_mode, is_full, &non_stall_samples, &regime_reset, &is_stall_chunk);
+			if (is_stall_chunk) {
+				reg->n_stall_chunks++;
+				reg->tail_len = 0;
+				return;
+			}
+			if (regime_reset) {
+				reg->n_norm_resets++;
+				ov_len = 0;
+				reg->cum_samples = 0;
+				reg->cum_extrema = 0;
+			}
+		} else {
+			detect_events_persistence(b->km, s_len, sig, opt->tv_lambda, ri->pers_delta, ri->pers_delta2,
+				mean_sum, std_dev_sum, n_events_sum,
+				&p_vals1, &p_pos1, &p_typ1, &p_n1,
+				&p_vals2, &p_pos2, &p_typ2, &p_n2);
+		}
+		uint32_t n_new_ext1 = p_n1;
+		if (ov_len > 0 && p_n1 > 0) {
+			uint32_t first_new = 0;
+			while (first_new < p_n1 && p_pos1[first_new] < ov_len) ++first_new;
+			n_new_ext1 = p_n1 - first_new;
+			uint32_t keep_bridge = (uint32_t)(ri->e > 1 ? ri->e - 1 : 0);
+			uint32_t first_keep = (first_new > keep_bridge) ? (first_new - keep_bridge) : 0;
+			if (first_keep > 0) {
+				p_n1 -= first_keep;
+				memmove(p_vals1, p_vals1 + first_keep, (size_t)p_n1 * sizeof(float));
+				memmove(p_pos1,  p_pos1  + first_keep, (size_t)p_n1 * sizeof(uint32_t));
+				memmove(p_typ1,  p_typ1  + first_keep, (size_t)p_n1 * sizeof(int8_t));
+			}
+			if (p_n2 > 0) {
+				uint32_t fn2 = 0;
+				while (fn2 < p_n2 && p_pos2[fn2] < ov_len) ++fn2;
+				uint32_t fk2 = (fn2 > keep_bridge) ? (fn2 - keep_bridge) : 0;
+				if (fk2 > 0) {
+					p_n2 -= fk2;
+					memmove(p_vals2, p_vals2 + fk2, (size_t)p_n2 * sizeof(float));
+					memmove(p_pos2,  p_pos2  + fk2, (size_t)p_n2 * sizeof(uint32_t));
+					memmove(p_typ2,  p_typ2  + fk2, (size_t)p_n2 * sizeof(int8_t));
+				}
+			}
+		}
+		if (opt->chunk_overlap > 0 && !(opt->flag & RI_M_NO_ADAPTIVE)) {
+			uint32_t save_n = opt->chunk_overlap;
+			uint32_t need_ext = (uint32_t)(ri->e + 2);
+			if (p_n1 >= need_ext) {
+				uint32_t p_raw = p_pos1[p_n1 - need_ext];
+				if (p_raw >= ov_len) {
+					uint32_t in_sig = p_raw - ov_len;
+					if (in_sig > 12) in_sig -= 12; else in_sig = 0;
+					uint32_t dyn_n = s_len - in_sig;
+					if (dyn_n > save_n) save_n = dyn_n;
+				} else if (s_len > save_n) {
+					save_n = s_len;
+				}
+			}
+			if (save_n > 1024) save_n = 1024;
+			if (save_n > s_len) save_n = s_len;
+			if (save_n > reg->tail_cap) {
+				float *ns = (float*)realloc(reg->tail_sig, (size_t)save_n * sizeof(float));
+				if (ns) { reg->tail_sig = ns; reg->tail_cap = save_n; }
+			}
+			if (reg->tail_sig && save_n > 0 && save_n <= reg->tail_cap) {
+				memcpy(reg->tail_sig, sig + (s_len - save_n), (size_t)save_n * sizeof(float));
+				reg->tail_len = save_n;
+			}
+		}
+		uint32_t n_chunk_bp = 1;
+		if (opt->speed_inv < 0.0f) {
+			float rho = (opt->speed_inv <= -0.99f && ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : -opt->speed_inv;
+			float inv_rho = 1.0f / rho;
+			for (uint32_t pi = 0; pi < p_n1; ++pi) p_pos1[pi] = (uint32_t)((float)pi * inv_rho + 0.5f);
+			float spb_est = (n_new_ext1 >= 4) ? ((float)s_len / ((float)n_new_ext1 * inv_rho)) : spb;
+			if (spb_est < 5.0f) spb_est = 5.0f;
+			if (spb_est > 40.0f) spb_est = 40.0f;
+			for (uint32_t pi = 0; pi < p_n2; ++pi) p_pos2[pi] = (uint32_t)((float)p_pos2[pi] / spb_est + 0.5f);
+			n_chunk_bp = (n_new_ext1 >= 4) ? (uint32_t)((float)n_new_ext1 * inv_rho + 0.5f) : (uint32_t)((float)s_len / spb + 0.5f);
+			if (ov_len > 0 && p_n1 > n_new_ext1) q_pos_shift = -(int32_t)((float)(p_n1 - n_new_ext1) * inv_rho + 0.5f);
+		} else if (opt->speed_inv > 0.0f) {
+			uint32_t eff_s_len = (opt->norm_mode > 0) ? non_stall_samples : s_len;
+			if (eff_s_len > 0) {
+				reg->cum_samples += (uint64_t)eff_s_len;
+				reg->cum_extrema += (uint64_t)n_new_ext1;
+			}
+			float rho = (opt->speed_inv >= 0.99f && ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : opt->speed_inv;
+			float prior_bp = 20.0f;
+			float spb_est = ((float)reg->cum_samples + prior_bp * spb) / ((float)reg->cum_extrema / rho + prior_bp);
+			if (spb_est < 5.0f) spb_est = 5.0f;
+			if (spb_est > 40.0f) spb_est = 40.0f;
+			for (uint32_t pi = 0; pi < p_n1; ++pi) p_pos1[pi] = (uint32_t)((float)p_pos1[pi] / spb_est + 0.5f);
+			for (uint32_t pi = 0; pi < p_n2; ++pi) p_pos2[pi] = (uint32_t)((float)p_pos2[pi] / spb_est + 0.5f);
+			n_chunk_bp = (uint32_t)((float)eff_s_len / spb_est + 0.5f);
+			if (ov_len > 0) q_pos_shift = -(int32_t)((float)ov_len / spb_est + 0.5f);
+		} else {
+			for (uint32_t pi = 0; pi < p_n1; ++pi) p_pos1[pi] = (uint32_t)((float)p_pos1[pi] / spb + 0.5f);
+			for (uint32_t pi = 0; pi < p_n2; ++pi) p_pos2[pi] = (uint32_t)((float)p_pos2[pi] / spb + 0.5f);
+			n_chunk_bp = (uint32_t)((float)s_len / spb + 0.5f);
+			if (ov_len > 0) q_pos_shift = -(int32_t)((float)ov_len / spb + 0.5f);
+		}
+		if (n_chunk_bp == 0) n_chunk_bp = 1;
+		n_events = n_chunk_bp;
 	} else {
-		/* Default: full t-test event detection.
+		/* Legacy t-test event detection.
 		 * For non-ext_pk paths, skip_first_events is applied after generation. */
 		events = detect_events(b->km, s_len, sig,
 			opt->window_length1, opt->window_length2, opt->threshold1, opt->threshold2, opt->peak_height,
@@ -351,13 +541,25 @@ void ri_map_frag(const ri_idx_t *ri,
 	ri_signaltime += ri_realtime() - signal_t;
 	#endif
 
-	if(n_events < opt->min_events) {
+	if (use_persistence) {
+		uint32_t min_p_need = ((ri->flag & RI_I_HASHMODE) && ri->hash_mode == 3) ? (uint32_t)(ri->e + 1) : (uint32_t)ri->e;
+		if ((p_n1 < min_p_need && p_n2 < min_p_need) || (reg->offset == 0 && n_events < opt->min_events)) {
+			if (p_vals1) ri_kfree(b->km, p_vals1);
+			if (p_pos1) ri_kfree(b->km, p_pos1);
+			if (p_typ1) ri_kfree(b->km, p_typ1);
+			if (p_vals2) ri_kfree(b->km, p_vals2);
+			if (p_pos2) ri_kfree(b->km, p_pos2);
+			if (p_typ2) ri_kfree(b->km, p_typ2);
+			reg->offset += n_events;
+			return;
+		}
+	} else if (n_events < opt->min_events) {
 		if(events){ri_kfree(b->km, events); events = NULL;}
 		return;
 	}
 
 	//Copy events to the end of reg->events with ri_krealloc
-	if(opt->flag&RI_M_DTW_EVALUATE_CHAINS){
+	if((opt->flag&RI_M_DTW_EVALUATE_CHAINS) && events){
 		reg->events = (float*)ri_krealloc(b->km, reg->events, (reg->offset+n_events) * sizeof(float));
 		memcpy(reg->events + reg->offset, events, n_events * sizeof(float));
 	}
@@ -367,11 +569,50 @@ void ri_map_frag(const ri_idx_t *ri,
 	#endif
 
 	/* Debug: event count before sketching */
-	uint32_t n_events_before_sketch = n_events;
+	uint32_t n_events_before_sketch = use_persistence ? p_n1 : n_events;
 
 	//Sketching
 	mm128_v riv = {0,0,0};
-	ri_sketch(b->km, events, 0, 0, n_events, ri->diff, ri->w, ri->e, ri->n, ri->q, ri->n_buckets, ri->k, ri->fine_min, ri->fine_max, ri->fine_range, &riv, 0);
+	if (use_persistence) {
+		int has_scale2 = (ri->pers_delta2 > 0.0f) ? 1 : 0;
+		int w_q = opt->q_no_min ? 0 : ri->w;
+		if (ri->flag & RI_I_HASHMODE) {
+			ri_sketch_extrema_ex(b->km, p_vals1, p_pos1, p_typ1, 0, 0, p_n1,
+			                     ri->diff, w_q, ri->e, ri->q, ri->n_buckets, ri->k,
+			                     ri->fine_min, ri->fine_max, ri->fine_range,
+			                     has_scale2, 0, ri->hash_mode, ri->tc_quant, 0,
+			                     opt->probe_budget, opt->probe_margin, &riv);
+			if (has_scale2) {
+				ri_sketch_extrema_ex(b->km, p_vals2, p_pos2, p_typ2, 0, 0, p_n2,
+				                     ri->diff, w_q, ri->e, ri->q, ri->n_buckets, ri->k,
+				                     ri->fine_min, ri->fine_max, ri->fine_range,
+				                     1, 1, ri->hash_mode, ri->tc_quant, 0,
+				                     opt->probe_budget, opt->probe_margin, &riv);
+			}
+		} else {
+			if (p_n1 >= (uint32_t)ri->e)
+				ri_sketch_extrema(b->km, p_vals1, p_pos1, p_typ1, 0, 0, p_n1,
+				                  ri->diff, w_q, ri->e, ri->q, ri->n_buckets, ri->k,
+				                  ri->fine_min, ri->fine_max, ri->fine_range,
+				                  has_scale2, 0, opt->probe_budget, opt->probe_margin, &riv);
+			if (has_scale2 && p_n2 >= (uint32_t)ri->e) {
+				ri_sketch_extrema(b->km, p_vals2, p_pos2, p_typ2, 0, 0, p_n2,
+				                  ri->diff, w_q, ri->e, ri->q, ri->n_buckets, ri->k,
+				                  ri->fine_min, ri->fine_max, ri->fine_range,
+				                  1, 1, opt->probe_budget, opt->probe_margin, &riv);
+			}
+		}
+		if (p_vals1) ri_kfree(b->km, p_vals1);
+		if (p_pos1) ri_kfree(b->km, p_pos1);
+		if (p_typ1) ri_kfree(b->km, p_typ1);
+		if (p_vals2) ri_kfree(b->km, p_vals2);
+		if (p_pos2) ri_kfree(b->km, p_pos2);
+		if (p_typ2) ri_kfree(b->km, p_typ2);
+	} else if (opt->probe_budget > 0) {
+		ri_sketch_mp(b->km, events, 0, 0, n_events, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k, ri->fine_min, ri->fine_max, ri->fine_range, opt->probe_budget, opt->probe_margin, &riv);
+	} else {
+		ri_sketch(b->km, events, 0, 0, n_events, ri->diff, ri->w, ri->e, ri->n, ri->q, ri->n_buckets, ri->k, ri->fine_min, ri->fine_max, ri->fine_range, &riv, 0);
+	}
 
 	// if(ri->flag&RI_I_REV_QUERY){
 	// 	uint32_t span = ri->k+ri->e-1;
@@ -404,7 +645,7 @@ void ri_map_frag(const ri_idx_t *ri,
 
 	// 	if(riv_rev.a){ri_kfree(b->km, riv_rev.a); riv_rev.a = NULL; riv_rev.n = riv_rev.m = 0;}
 	// }
-	
+
 	if(events){ri_kfree(b->km, events); events = NULL;}
 	// if (opt->q_occ_frac > 0.0f) ri_seed_mz_flt(b->km, &riv, opt->mid_occ, opt->q_occ_frac);
 
@@ -426,7 +667,7 @@ void ri_map_frag(const ri_idx_t *ri,
 	// uint64_t *seed_mini;
 
 	//Seeding
-	seed_hits = collect_seed_hits(b->km, (opt->flag&RI_M_ALL_CHAINS)?1:0, opt->mid_occ, opt->max_max_occ, opt->occ_dist, ri, qname, reg, &riv, n_events, &n_seed_pos, &rep_len);
+	seed_hits = collect_seed_hits(b->km, (opt->flag&RI_M_ALL_CHAINS)?1:0, opt->mid_occ, opt->max_max_occ, opt->occ_dist, ri, qname, reg, &riv, n_events, &n_seed_pos, &rep_len, (ri->flag & RI_I_PERSISTENCE) || opt->probe_budget > 0, q_pos_shift, opt->anchor_budget, opt->probe_occ_div, opt->idf_weight);
 	uint32_t n_seeds_generated = (uint32_t)riv.n; /* save before free for debug output */
 	if(riv.a){ri_kfree(b->km, riv.a); riv.a = NULL; riv.n = riv.m = 0;}
 	// ri_kfree(b->km, seed_mini);
@@ -475,7 +716,12 @@ void ri_map_frag(const ri_idx_t *ri,
 
 	//Find primary chains
 	reg->creg = mm_gen_regs(b->km, hash, reg->offset+n_events, reg->n_cregs, u, seed_hits);
-	mm_set_parent(b->km, opt->mask_level, opt->mask_len, reg->n_cregs, reg->creg, opt->flag&RI_M_HARD_MLEVEL, opt->alt_drop);
+	if ((ri->flag & RI_I_PERSISTENCE) || opt->probe_budget > 0) {
+		if (rep_len < 0) rep_len = 0;
+		mm_set_parent_ex(b->km, opt->mask_level, opt->mask_len, reg->n_cregs, reg->creg, opt->flag&RI_M_HARD_MLEVEL, opt->alt_drop, opt->bw);
+	} else {
+		mm_set_parent(b->km, opt->mask_level, opt->mask_len, reg->n_cregs, reg->creg, opt->flag&RI_M_HARD_MLEVEL, opt->alt_drop);
+	}
 	if(!(opt->flag&RI_M_ALL_CHAINS))
 		mm_select_sub(b->km, opt->pri_ratio, opt->best_n, 1, opt->max_target_gap_length * 0.8, &(reg->n_cregs), reg->creg);
 
@@ -499,6 +745,12 @@ void ri_map_frag(const ri_idx_t *ri,
 		}
 	}
 
+	{
+		int64_t sum_sc_u = 0;
+		for (int ui = 0; ui < reg->n_cregs; ++ui)
+			if (reg->creg[ui].parent == reg->creg[ui].id) sum_sc_u += reg->creg[ui].score;
+		reg->last_uniq_ratio = (sum_sc_u + rep_len > 0) ? ((float)sum_sc_u / (float)(sum_sc_u + rep_len)) : 0.0f;
+	}
 	//Set MAPQ TODO: integrate alignment score within mapq
 	mm_set_mapq(b->km, reg->n_cregs, reg->creg, opt->min_chaining_score, rep_len, (opt->flag&RI_M_DTW_EVALUATE_CHAINS)?1:0);
 
@@ -551,8 +803,9 @@ int ri_map_one_chunk(const ri_idx_t *ri, const ri_mapopt_t *opt,
 {
 	if(reg->creg){free(reg->creg); reg->creg = NULL; reg->n_cregs = 0;}
 
+	uint32_t cur_chunk = ++reg->n_chunks_proc;
 	ri_map_frag(ri, (const uint32_t)chunk_len, chunk_sig, reg, b, opt, qname,
-	            mean_sum, std_dev_sum, n_events_sum, 0);
+	            mean_sum, std_dev_sum, n_events_sum, cur_chunk - 1);
 
 	int n_chains = (opt->flag&RI_M_ALL_CHAINS || reg->n_cregs < 1)?reg->n_cregs:1;
 
@@ -595,14 +848,26 @@ int ri_map_one_chunk(const ri_idx_t *ri, const ri_mapopt_t *opt,
 				if(bestA >= opt->dtw_min_score){
 					r_bestma = (bestA > 0)?(bestA/50.0f):0.0f; if(r_bestma < 0) r_bestma = 0.0f;
 					r_bestmq = (bestQ > 0)?(1.0f - (meanQ/bestQ)):0.0f; if(r_bestmq < 0) r_bestmq = 0.0f;
-					r_bestmc = (bestC > 0)?(1.0f - (meanC/bestC)):0.0f; if(r_bestmc < 0) r_bestmc = 0.0f;
+					if (opt->use_s2_ratio) {
+						float s2 = (reg->creg[ic].subsc > opt->min_chaining_score) ? (float)reg->creg[ic].subsc : (float)opt->min_chaining_score;
+						r_bestmc = (bestC > 0)?(1.0f - (s2/bestC)):0.0f;
+					} else {
+						r_bestmc = (bestC > 0)?(1.0f - (meanC/bestC)):0.0f;
+					}
+					if(r_bestmc < 0) r_bestmc = 0.0f;
 
 					weighted_sum = opt->w_bestma*r_bestma + opt->w_bestmq*r_bestmq + opt->w_bestmc*r_bestmc;
 				}
 			}else{
 				r_bestq = (bestQ > 0)?(bestQ/30.0f):0.0f; if(r_bestq > 1) r_bestq = 1.0f;
 				r_bestmq = (bestQ > 0)?(1.0f - (meanQ/bestQ)):0.0f; if(r_bestmq < 0) r_bestmq = 0.0f;
-				r_bestmc = (bestC > 0)?(1.0f - (meanC/bestC)):0.0f; if(r_bestmc < 0) r_bestmc = 0.0f;
+				if (opt->use_s2_ratio) {
+					float s2 = (reg->creg[ic].subsc > opt->min_chaining_score) ? (float)reg->creg[ic].subsc : (float)opt->min_chaining_score;
+					r_bestmc = (bestC > 0)?(1.0f - (s2/bestC)):0.0f;
+				} else {
+					r_bestmc = (bestC > 0)?(1.0f - (meanC/bestC)):0.0f;
+				}
+				if(r_bestmc < 0) r_bestmc = 0.0f;
 
 				weighted_sum = opt->w_bestq*r_bestq + opt->w_bestmq*r_bestmq + opt->w_bestmc*r_bestmc;
 			}
@@ -618,8 +883,9 @@ int ri_map_one_chunk(const ri_idx_t *ri, const ri_mapopt_t *opt,
 				bestQ, bestC, bestA, meanC, meanQ);
 		}
 
+		int mq_floor = (cur_chunk == 1) ? opt->mapq_floor_c1 : ((cur_chunk == 2) ? opt->mapq_floor_c2 : opt->mapq_floor_c3);
 		// Compare the weighted sum against a threshold to make the decision
-		if (weighted_sum >= opt->w_threshold || (opt->flag&RI_M_ALL_CHAINS && reg->creg[ic].score >= opt->min_chaining_score2)) {
+		if ((weighted_sum >= opt->w_threshold && reg->creg[ic].mapq >= mq_floor) || (opt->flag&RI_M_ALL_CHAINS && reg->creg[ic].score >= opt->min_chaining_score2)) {
 			reg->n_maps++;
 			reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
 			reg->maps[reg->n_maps-1].c_id = ic;
@@ -652,11 +918,14 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
                      uint32_t qlen, uint32_t c_count, uint32_t l_chunk,
                      double mapping_time)
 {
-	float read_position_scale = (reg->offset == 0)?0.0f:(opt->sample_per_base == 0)?0.0f:((float)(c_count+1)*l_chunk/reg->offset)/opt->sample_per_base;
+	float read_position_scale = (ri->flag & RI_I_PERSISTENCE)
+		? ((reg->offset == 0) ? 0.0f : 1.0f)
+		: ((reg->offset == 0)?0.0f:(opt->sample_per_base == 0)?0.0f:((float)(c_count+1)*l_chunk/reg->offset)/opt->sample_per_base);
 	mm_reg1_t* chains = reg->creg;
 
 	if(!chains) {reg->n_cregs = 0;}
 	float mean_chain_score = 0;
+	if (reg->n_cregs > 0) { for (int ci = 0; ci < reg->n_cregs; ++ci) mean_chain_score += chains[ci].score; mean_chain_score /= reg->n_cregs; }
 
 	/* --output-chains: log chain details to stderr for each read */
 	if ((opt->flag & RI_M_OUTPUT_CHAINS) && read_name) {
@@ -673,7 +942,8 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 		}
 	}
 
-	if(reg->n_maps == 0 && reg->creg && reg->creg[0].mapq > opt->min_mapq){
+	int pass_end_mq = (opt->mapq_floor_end >= 0) ? (reg->creg && reg->creg[0].mapq >= opt->mapq_floor_end) : (reg->creg && reg->creg[0].mapq > opt->min_mapq);
+	if(reg->n_maps == 0 && pass_end_mq){
 		reg->n_maps++;
 		reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
 		reg->maps[reg->n_maps-1].c_id = 0;
@@ -705,12 +975,17 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 			sprintf(buffer, "\tcm:i:%d", chains[0].cnt); strcat(tags, buffer);
 			sprintf(buffer, "\tnc:i:%d", reg->n_cregs); strcat(tags, buffer);
 			sprintf(buffer, "\ts1:i:%d", chains[0].score); strcat(tags, buffer);
+			sprintf(buffer, "\ts2:i:%d", chains[0].subsc); strcat(tags, buffer);
 			sprintf(buffer, "\tsm:f:%.2f", mean_chain_score); strcat(tags, buffer);
+			sprintf(buffer, "\tur:f:%.4f", reg->last_uniq_ratio); strcat(tags, buffer);
 		}else {
 			sprintf(buffer, "\tcm:i:0"); strcat(tags, buffer);
 			sprintf(buffer, "\tnc:i:0"); strcat(tags, buffer);
 			sprintf(buffer, "\ts1:i:0"); strcat(tags, buffer);
 			sprintf(buffer, "\tsm:f:0"); strcat(tags, buffer);
+		}
+		if (opt->norm_mode > 0) {
+			sprintf(buffer, "\trr:i:%u\tsc:i:%u", reg->n_norm_resets, reg->n_stall_chunks); strcat(tags, buffer);
 		}
 
 		reg->read_id = read_id;
@@ -738,7 +1013,12 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 			sprintf(buffer, "\tcm:i:%d", chains[c_id].cnt); strcat(tags, buffer);
 			sprintf(buffer, "\tnc:i:%d", reg->n_cregs); strcat(tags, buffer);
 			sprintf(buffer, "\ts1:i:%d", chains[c_id].score); strcat(tags, buffer);
+			sprintf(buffer, "\ts2:i:%d", chains[c_id].subsc); strcat(tags, buffer);
 			sprintf(buffer, "\tsm:f:%.2f", mean_chain_score); strcat(tags, buffer);
+			sprintf(buffer, "\tur:f:%.4f", reg->last_uniq_ratio); strcat(tags, buffer);
+			if (opt->norm_mode > 0) {
+				sprintf(buffer, "\trr:i:%u\tsc:i:%u", reg->n_norm_resets, reg->n_stall_chunks); strcat(tags, buffer);
+			}
 
 			/* Append DTW alignment tags when CIGAR output is enabled */
 			if (cigar_results && cigar_results[m].alignment) {
@@ -786,6 +1066,8 @@ void ri_map_cleanup(ri_reg1_t *reg, ri_tbuf_t *b)
 	if(reg->prev_anchors) {ri_kfree(b->km, reg->prev_anchors); reg->prev_anchors = NULL; reg->n_prev_anchors = 0;}
 	if(reg->creg){free(reg->creg); reg->creg = NULL; reg->n_cregs = 0;}
 	if(reg->events){ri_kfree(b->km, reg->events); reg->events = NULL; reg->offset = 0;}
+	if(reg->tail_sig){free(reg->tail_sig); reg->tail_sig = NULL; reg->tail_len = 0; reg->tail_cap = 0;}
+	reg->n_chunks_proc = 0; reg->n_norm_resets = 0; reg->n_stall_chunks = 0; reg->last_uniq_ratio = 0.0f;
 
 	if (b->km) {
 		ri_km_stat_t kmst;
@@ -806,9 +1088,8 @@ static void map_worker_for(void *_data,
 	const ri_mapopt_t *opt = (s->batch_ext_peaks || s->batch_ext_events) ? &s->batch_opt : s->p->opt;
 	ri_tbuf_t* b = s->buf[tid];
 	ri_reg1_t* reg0 = s->reg[i];
-	reg0->prev_anchors = NULL, reg0->creg = NULL, reg0->events = NULL;
-	reg0->offset = 0, reg0->n_prev_anchors = 0, reg0->n_cregs = 0;
-
+	reg0->prev_anchors = NULL, reg0->creg = NULL, reg0->events = NULL; reg0->tail_sig = NULL; reg0->tail_len = 0; reg0->cum_samples = 0; reg0->cum_extrema = 0;
+	reg0->offset = 0, reg0->n_prev_anchors = 0, reg0->n_cregs = 0; reg0->n_norm_resets = 0; reg0->n_stall_chunks = 0;
 	ri_sig_t* sig = s->sig[i];
 
 	uint32_t qlen = sig->l_sig;

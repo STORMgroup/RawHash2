@@ -75,8 +75,10 @@ ri_seed_t *ri_seed_collect_all(void *km, const ri_idx_t *ri, const mm128_v *riv,
 		cr = ri_idx_get(ri, p->x>>RI_HASH_SHIFT, &t);
 		if (t == 0) continue;
 		q = &seed_hits[n_seed_hits++];
-		q->q_pos = q_pos, q->q_span = q_span, q->cr = cr, q->n = t, q->seg_id = p->y >> RI_ID_SHIFT;
-		q->is_tandem = q->flt = 0;
+		q->q_pos = q_pos, q->q_span = q_span, q->cr = cr, q->n = t;
+		q->probe_tier = (uint8_t)((p->y >> 56) & 3ULL);
+		q->seg_id = (uint32_t)((p->y >> RI_ID_SHIFT) & 0xFFFFFFULL);
+		q->is_tandem = q->flt = q->bud_flt = 0;
 		if (i > 0 && p->x>>RI_HASH_SHIFT == riv->a[i - 1].x>>RI_HASH_SHIFT) q->is_tandem = 1;
 		if (i < riv->n - 1 && p->x>>RI_HASH_SHIFT == riv->a[i + 1].x>>RI_HASH_SHIFT) q->is_tandem = 1;
 	}
@@ -111,9 +113,9 @@ ri_seed_t *ri_collect_matches(void *km,
                               const ri_idx_t *ri,
                               const mm128_v *riv,
                               int64_t *n_seed_pos,
-                              int *rep_len)
-                            //   int *n_seed_mini,
-                            //   uint64_t **seed_mini)
+                              int *rep_len,
+                              int anchor_budget,
+                              int probe_occ_div)
 {
 
     int rep_st = 0, rep_en = 0, n_seed_m, n_seed_m0;
@@ -128,23 +130,64 @@ ri_seed_t *ri_collect_matches(void *km,
 	// 	ri_seed_select(n_seed_m0, seed_hits, qlen, max_occ, max_max_occ, dist);
 	// } else{
 		for (i = 0; i < n_seed_m0; ++i)
-        	if (seed_hits[i].n > max_occ) seed_hits[i].flt = 1;
+			if (seed_hits[i].n > max_occ) {
+				if (seed_hits[i].probe_tier == 0) seed_hits[i].flt = 1;
+				else seed_hits[i].bud_flt = 1;
+			}
 	// }
+	if (probe_occ_div > 1 && n_seed_m0 > 0) {
+		int cap1 = max_occ / probe_occ_div; if (cap1 < 64) cap1 = 64;
+		int cap2 = cap1 / probe_occ_div;    if (cap2 < 32) cap2 = 32;
+		for (i = 0; i < (size_t)n_seed_m0; ++i) {
+			if (seed_hits[i].flt || seed_hits[i].probe_tier == 0) continue;
+			int cap = (seed_hits[i].probe_tier == 1) ? cap1 : cap2;
+			if ((int)seed_hits[i].n > cap) seed_hits[i].bud_flt = 1;
+		}
+	}
+	if (anchor_budget > 0 && n_seed_m0 > 0) {
+		int64_t eff_budget = (int64_t)anchor_budget * (int64_t)((qlen > 600) ? ((qlen + 200) / 400) : 1);
+		int64_t b_anc[24] = {0}, tot_anc = 0;
+		for (i = 0; i < (size_t)n_seed_m0; ++i) {
+			if (seed_hits[i].flt || seed_hits[i].bud_flt) continue;
+			uint32_t occ = seed_hits[i].n;
+			int b = 0; uint32_t v = occ;
+			while (v > 1 && b < 17) { v >>= 1; ++b; }
+			b += 2 * (int)seed_hits[i].probe_tier;
+			if (b > 23) b = 23;
+			b_anc[b] += occ; tot_anc += occ;
+		}
+		if (tot_anc > eff_budget) {
+			int cut_b = 0; int64_t acc = 0;
+			for (cut_b = 0; cut_b < 24; ++cut_b) {
+				if (acc + b_anc[cut_b] > eff_budget) break;
+				acc += b_anc[cut_b];
+			}
+			int64_t rem = eff_budget - acc;
+			for (i = 0; i < (size_t)n_seed_m0; ++i) {
+				if (seed_hits[i].flt || seed_hits[i].bud_flt) continue;
+				uint32_t occ = seed_hits[i].n;
+				int b = 0; uint32_t v = occ;
+				while (v > 1 && b < 17) { v >>= 1; ++b; }
+				b += 2 * (int)seed_hits[i].probe_tier;
+				if (b > 23) b = 23;
+				if (b < cut_b) continue;
+				if (b > cut_b) { seed_hits[i].bud_flt = 1; continue; }
+				if ((int64_t)occ <= rem || (cut_b == 0 && occ == 1)) { rem -= occ; }
+				else { seed_hits[i].bud_flt = 1; }
+			}
+		}
+	}
 
     for (i = 0, n_seed_m = 0, *rep_len = 0, *n_seed_pos = 0; i < n_seed_m0; ++i) {
-	// for (i = 0, n_seed_m = 0, *n_seed_pos = 0; i < n_seed_m0; ++i) {
 		ri_seed_t *q = &seed_hits[i];
-		//fprintf(stderr, "X\t%d\t%d\t%d\n", q->q_pos>>RI_POS_SHIFT, q->n, q->flt);
 		if (q->flt) {
-			// int en = (q->q_pos >> RI_POS_SHIFT) + 1, st = en - q->q_span;
 			int st = (q->q_pos >> RI_POS_SHIFT) + 1, en = st + q->q_span + 1;
 			if (st > rep_en) {
 				*rep_len += rep_en - rep_st;
 				rep_st = st, rep_en = en;
 			} else rep_en = en;
-		} else {
+		} else if (!q->bud_flt) {
 			*n_seed_pos += q->n;
-			// (*seed_mini)[(*n_seed_mini)++] = (uint64_t)q->q_span<<32 | q->q_pos>>RI_POS_SHIFT;
 			seed_hits[n_seed_m++] = *q;
 		}
 	}

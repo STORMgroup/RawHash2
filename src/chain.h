@@ -160,6 +160,7 @@ void mm_mark_alt(const ri_idx_t *ri, int n, mm_reg1_t *r);
 void mm_split_reg(mm_reg1_t *r, mm_reg1_t *r2, int n, int qlen, mm128_t *a);
 // void mm_set_parent(void *km, float mask_level, int mask_len, int n, mm_reg1_t *r, int sub_diff, int hard_mask_level, 
 void mm_set_parent(void *km, float mask_level, int mask_len, int n, mm_reg1_t *r, int hard_mask_level, float alt_diff_frac);
+void mm_set_parent_ex(void *km, float mask_level, int mask_len, int n, mm_reg1_t *r, int hard_mask_level, float alt_diff_frac, int same_diag_bw);
 void mm_hit_sort(void *km, int *n_regs, mm_reg1_t *r, float alt_diff_frac);
 int mm_set_sam_pri(int n, mm_reg1_t *r);
 void mm_sync_regs(void *km, int n_regs, mm_reg1_t *regs);

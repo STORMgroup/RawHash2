@@ -17,7 +17,7 @@ extern "C" {
 typedef struct {
 	uint32_t n;
 	uint32_t q_pos;
-	uint32_t q_span:31, flt:1;
+	uint32_t q_span:28, probe_tier:2, bud_flt:1, flt:1;
 	uint32_t seg_id:31, is_tandem:1;
 	const uint64_t *cr;
 } ri_seed_t;
@@ -51,7 +51,9 @@ ri_seed_t *ri_collect_matches(void *km,
                               const ri_idx_t *ri,
                               const mm128_v *riv,
                               int64_t *n_seed_pos,
-                              int *rep_len);
+                              int *rep_len,
+                              int anchor_budget,
+                              int probe_occ_div);
                             //   int *n_seed_mini,
                             //   uint64_t **seed_mini)
 

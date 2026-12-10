@@ -70,7 +70,71 @@ float* detect_events_with_ext_peaks(void *km,
 					 double* mean_sum,
 					 double* std_dev_sum,
 					 uint32_t* n_events_sum,
-					 uint32_t *n_events);
+					 uint32_t *n_events,
+					 int norm_mode);
+
+void ri_condat_tv1d(const float *input, float *output, uint32_t width, float lambda);
+
+uint32_t ri_persistent_extrema(const float *y,
+                               uint32_t n,
+                               float delta,
+                               uint32_t *pos_out,
+                               float *val_out,
+                               int8_t *type_out);
+
+float* normalize_signal_inlier(void *km,
+                               const float *sig,
+                               const uint32_t s_len,
+                               double *mean_sum,
+                               double *std_dev_sum,
+                               uint32_t *n_events_sum);
+
+void detect_events_persistence(void *km,
+                               const uint32_t s_len,
+                               const float *sig,
+                               const float tv_lambda,
+                               const float delta,
+                               const float delta2,
+                               double *mean_sum,
+                               double *std_dev_sum,
+                               uint32_t *n_events_sum,
+                               float **vals1_out,
+                               uint32_t **pos1_out,
+                               int8_t **typ1_out,
+                               uint32_t *n1_out,
+                               float **vals2_out,
+                               uint32_t **pos2_out,
+                               int8_t **typ2_out,
+                               uint32_t *n2_out);
+
+void detect_events_persistence_ex(void *km,
+                                  const uint32_t s_len,
+                                  const float *sig,
+                                  const float *tail_sig,
+                                  const uint32_t tail_len,
+                                  const float tv_lambda,
+                                  const float tv_speed_scale,
+                                  const float tv_pivot,
+                                  const float prev_spb,
+                                  const float ref_ext_per_bp,
+                                  const float delta,
+                                  const float delta2,
+                                  double *mean_sum,
+                                  double *std_dev_sum,
+                                  uint32_t *n_events_sum,
+                                  float **vals1_out,
+                                  uint32_t **pos1_out,
+                                  int8_t **typ1_out,
+                                  uint32_t *n1_out,
+                                  float **vals2_out,
+                                  uint32_t **pos2_out,
+                                  int8_t **typ2_out,
+                                  uint32_t *n2_out,
+                                  int norm_mode,
+                                  int is_full,
+                                  uint32_t *non_stall_samples_out,
+                                  int *regime_reset_out,
+                                  int *is_stall_chunk_out);
 
 #ifdef __cplusplus
 }

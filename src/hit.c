@@ -192,14 +192,14 @@ void mm_split_reg(mm_reg1_t *r,
 	r->split |= 1, r2->split |= 2;
 }
 
-void mm_set_parent(void *km,
+void mm_set_parent_ex(void *km,
 				   float mask_level,
 				   int mask_len,
 				   int n,
 				   mm_reg1_t *r,
-				//    int sub_diff,
 				   int hard_mask_level,
-				   float alt_diff_frac) // and compute mm_reg1_t::subsc
+				   float alt_diff_frac,
+				   int same_diag_bw) // and compute mm_reg1_t::subsc
 {
 	int i, j, k, *w;
 	uint64_t *cov;
@@ -242,16 +242,20 @@ skip_uncov:
 			if ((float)ol / min - (float)uncov_len / max > mask_level && uncov_len <= mask_len) { // then this is a secondary hit
 				int cnt_sub = 0, sci = ri->score;
 				ri->parent = rp->parent;
-				if (!rp->is_alt && ri->is_alt) sci = mm_alt_score(sci, alt_diff_frac);
-				rp->subsc = rp->subsc > sci? rp->subsc : sci;
-				if (ri->cnt >= rp->cnt) cnt_sub = 1;
-				// if (rp->p && ri->p && (rp->rid != ri->rid || rp->rs != ri->rs || rp->re != ri->re || ol != min)) { // the last condition excludes identical hits after DP
-				// 	sci = ri->p->dp_max;
-				// 	if (!rp->is_alt && ri->is_alt) sci = mm_alt_score(sci, alt_diff_frac);
-				// 	rp->p->dp_max2 = rp->p->dp_max2 > sci? rp->p->dp_max2 : sci;
-				// 	if (rp->p->dp_max - ri->p->dp_max <= sub_diff) cnt_sub = 1;
-				// }
-				if (cnt_sub) ++rp->n_sub;
+				int is_same_locus = 0;
+				if (same_diag_bw > 0 && rp->rid == ri->rid && rp->rev == ri->rev &&
+				    ri->rs < rp->re + same_diag_bw && rp->rs < ri->re + same_diag_bw) {
+					int64_t dp = (int64_t)rp->rs - (int64_t)rp->qs;
+					int64_t di = (int64_t)ri->rs - (int64_t)ri->qs;
+					int64_t dd = (dp > di) ? (dp - di) : (di - dp);
+					if (dd <= (int64_t)same_diag_bw) is_same_locus = 1;
+				}
+				if (!is_same_locus) {
+					if (!rp->is_alt && ri->is_alt) sci = mm_alt_score(sci, alt_diff_frac);
+					rp->subsc = rp->subsc > sci? rp->subsc : sci;
+					if (ri->cnt >= rp->cnt) cnt_sub = 1;
+					if (cnt_sub) ++rp->n_sub;
+				}
 				break;
 			}
 		}
@@ -260,6 +264,17 @@ set_parent_test:
 	}
 	ri_kfree(km, cov);
 	ri_kfree(km, w);
+}
+
+void mm_set_parent(void *km,
+				   float mask_level,
+				   int mask_len,
+				   int n,
+				   mm_reg1_t *r,
+				   int hard_mask_level,
+				   float alt_diff_frac)
+{
+	mm_set_parent_ex(km, mask_level, mask_len, n, r, hard_mask_level, alt_diff_frac, 0);
 }
 
 void mm_hit_sort(void *km,

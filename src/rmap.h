@@ -36,6 +36,15 @@ typedef struct ri_reg1_s{
 	uint32_t n_maps;
 
 	uint32_t offset;
+	uint64_t cum_samples;
+	uint64_t cum_extrema;
+	float *tail_sig;
+	uint32_t tail_len;
+	uint32_t tail_cap;
+	uint32_t n_chunks_proc;
+	uint16_t n_norm_resets;
+	uint16_t n_stall_chunks;
+	float last_uniq_ratio;
 	float* events;
 	mm128_t *prev_anchors;
 	uint32_t n_prev_anchors;

@@ -123,8 +123,8 @@ echo "  threads          : ${THREADS}"
 echo "  pod5 binary      : ${POD5_BIN}"
 echo ""
 
-# Check input files exist
-N_POD5=$(find "${INPUT_DIR}" -name "*.pod5" 2>/dev/null | wc -l)
+# Check input files exist (follow symlinks)
+N_POD5=$(find -L "${INPUT_DIR}" -name "*.pod5" -type f 2>/dev/null | wc -l)
 if [ "${N_POD5}" -eq 0 ]; then
     echo "Error: No .pod5 files found in ${INPUT_DIR}" >&2
     exit 1
@@ -141,14 +141,17 @@ trap 'rm -f "${TEMP_IDS}"' EXIT
 
 echo "Extracting up to ${N_READS} read IDs..."
 COLLECTED=0
+USED_FILES=()
 while IFS= read -r pod5_file; do
     [ "${COLLECTED}" -ge "${N_READS}" ] && break
     REMAINING=$(( N_READS - COLLECTED ))
+    REAL_POD5="$(realpath "${pod5_file}")"
+    USED_FILES+=("${REAL_POD5}")
     # -I = only read_id, -H = no header; || true to ignore SIGPIPE from head
-    "${POD5_BIN}" view -IH "${pod5_file}" \
+    "${POD5_BIN}" view -IH "${REAL_POD5}" \
         | head -n "${REMAINING}" >> "${TEMP_IDS}" || true
     COLLECTED=$(wc -l < "${TEMP_IDS}")
-done < <(find "${INPUT_DIR}" -name "*.pod5" -type f | sort)
+done < <(find -L "${INPUT_DIR}" -name "*.pod5" -type f | sort -V)
 
 ACTUAL_COUNT=$(wc -l < "${TEMP_IDS}")
 
@@ -161,22 +164,21 @@ if [ "${ACTUAL_COUNT}" -lt "${N_READS}" ]; then
     echo "Note: Only ${ACTUAL_COUNT} reads available in input (fewer than requested ${N_READS})."
     echo "      Using all ${ACTUAL_COUNT} reads."
 else
-    echo "Selected ${ACTUAL_COUNT} read IDs."
+    echo "Selected ${ACTUAL_COUNT} read IDs from ${#USED_FILES[@]} file(s)."
 fi
 
 ###############################################################################
-# Step 2: Filter to create small pod5
+# Step 2: Filter to create small pod5 (only from touched source files)
 ###############################################################################
 OUTPUT_FILE="${OUTPUT_DIR}/small.pod5"
 
 echo "Creating ${OUTPUT_FILE} ..."
 "${POD5_BIN}" filter \
-    -r \
     -t "${THREADS}" \
     --ids "${TEMP_IDS}" \
     --output "${OUTPUT_FILE}" \
     --force-overwrite \
-    "${INPUT_DIR}"
+    "${USED_FILES[@]}"
 
 echo ""
 echo "Done. Created: ${OUTPUT_FILE}"

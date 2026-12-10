@@ -242,6 +242,10 @@ void ri_sig_close(ri_sig_file_t *fp)
 	}
 	#endif
 	#ifndef NPOD5RH
+	if(fp->batch){
+		pod5_free_read_batch(fp->batch);
+		fp->batch = NULL;
+	}
 	if(fp->pp){
 		pod5_close_and_free_reader(fp->pp);
 	}
@@ -386,15 +390,11 @@ static inline void ri_read_sig_pod5(ri_sig_file_t* fp, ri_sig_t* s, int no_sig_f
 	if(fp->cur_read >= fp->num_read) return;
 	if(fp->pod5_row >= fp->pod5_row_count) return;
 
-	pod5_init();
-
-    // Open the file ready for walking:
-    Pod5FileReader_t* pod5_file = fp->pp;
-
-    if (!pod5_file) {
-        fprintf(stderr, "Failed to open file %s\n", pod5_get_error_string());
+	Pod5FileReader_t* pod5_file = fp->pp;
+	if (!pod5_file) {
+		fprintf(stderr, "Failed to open file %s\n", pod5_get_error_string());
 		return;
-    }
+	}
 
 	uint16_t read_table_version = 0;
 	ReadBatchRowInfo_t read_data;
@@ -403,21 +403,13 @@ static inline void ri_read_sig_pod5(ri_sig_file_t* fp, ri_sig_t* s, int no_sig_f
 		return;
 	}
 
-	//Retrieve global information for the run
-	RunInfoDictData_t* run_info_data;
-	if (pod5_get_run_info(fp->batch, read_data.run_info, &run_info_data) != POD5_OK) {
-		fprintf(stderr, "Failed to get Run Info %lu %s\n", fp->pod5_row, pod5_get_error_string());
-		pod5_release_run_info(run_info_data);
-		return;
-	}
-
 	int16_t *sig = (int16_t*)malloc(read_data.num_samples * sizeof(int16_t));
 	float *sigF = (float*)malloc(read_data.num_samples * sizeof(float));
-	
+
 	if (pod5_get_read_complete_signal(pod5_file, fp->batch, fp->pod5_row, read_data.num_samples, sig) != POD5_OK) {
 		fprintf(stderr, "Failed to get read %lu signal: %s\n", fp->pod5_row, pod5_get_error_string());
-		pod5_release_run_info(run_info_data);
 		if(sig) free(sig);
+		if(sigF) free(sigF);
 		return;
 	}
 
@@ -440,16 +432,15 @@ static inline void ri_read_sig_pod5(ri_sig_file_t* fp, ri_sig_t* s, int no_sig_f
 	s->name = strdup(read_id_tmp);
 	free(sigF);
 
-	pod5_release_run_info(run_info_data);
-
 	fp->pod5_row++;
 	if(fp->pod5_row >= fp->pod5_row_count){
 
 		if (pod5_free_read_batch(fp->batch) != POD5_OK) {
-            fprintf(stderr, "Failed to release batch\n");
-			// pod5_close_and_free_reader(fp->pp);
+			fprintf(stderr, "Failed to release batch\n");
+			fp->batch = NULL;
 			return;
-        }
+		}
+		fp->batch = NULL;
 
 		fp->cur_read++;
 		if(fp->cur_read < fp->num_read){

@@ -2,84 +2,51 @@
 # 4_run_minimap2.sh — Map basecalled reads to a reference using minimap2.
 #
 # Generates the ground-truth PAF file (true_mappings.paf) by aligning
-# basecalled FASTA reads to a reference genome in ONT mode (-x map-ont).
-# This file is used as the reference for evaluating RawHash2 accuracy in
-# scripts 5 and 6.
+# basecalled FASTA reads to a reference genome with timing and host memory usage.
 #
 # Usage:
-#   bash 4_run_minimap2.sh -i READS_FASTA -r REF_FA -o OUTPUT_DIR [-t THREADS]
-#
-# Example:
-#   bash 4_run_minimap2.sh \
-#     -i /data/ecoli/reads.fasta \
-#     -r /data/ecoli/ref.fa \
-#     -o /data/ecoli/minimap2_baseline \
-#     -t 8
+#   bash 4_run_minimap2.sh -i READS_FASTA -r REF_FA -o OUTPUT_DIR [-t THREADS] [-x PRESET] [-m MM2_BIN]
 
 set -euo pipefail
 
-###############################################################################
-# Defaults
-###############################################################################
 READS=""
 REF=""
 OUTPUT_DIR=""
 THREADS=4
+PRESET="map-ont"
+MM2_BIN=""
 
-###############################################################################
-# Help
-###############################################################################
 usage() {
     cat <<EOF
-Usage: $(basename "$0") -i READS_FASTA -r REF_FA -o OUTPUT_DIR [-t THREADS]
-
-Map basecalled reads to a reference genome using minimap2 (ONT mode).
-Produces the ground-truth PAF used as input for scripts 5 and 6.
+Usage: $(basename "$0") -i READS_FASTA -r REF_FA -o OUTPUT_DIR [-t THREADS] [-x PRESET] [-m MM2_BIN]
 
 Required:
-  -i PATH   Input reads FASTA file (from script 3 / dorado basecalling)
+  -i PATH   Input reads FASTA file
   -r PATH   Reference genome FASTA file
-  -o PATH   Output directory (will be created if it does not exist)
+  -o PATH   Output directory
 
 Optional:
   -t INT    Number of threads (default: ${THREADS})
+  -x STR    minimap2 preset (default: ${PRESET}; e.g. lr:hq for R10.4.1 Q20+ simplex)
+  -m PATH   Path to minimap2 binary (default: searches PATH)
   -h        Show this help
-
-Output files in OUTPUT_DIR:
-  true_mappings.paf   minimap2 ground-truth mappings (PAF format)
-  minimap2.time       /usr/bin/time -v timing file
-
-Example:
-  bash $(basename "$0") \\
-    -i /data/ecoli/reads.fasta \\
-    -r /data/ecoli/ref.fa \\
-    -o /data/ecoli/minimap2 \\
-    -t 8
-
-Notes:
-  - minimap2 must be on your PATH (activate your conda environment first if needed)
-  - The true_mappings.paf output is used with -g in scripts 5 and 6
 EOF
 }
 
-###############################################################################
-# Argument parsing
-###############################################################################
-while getopts ":i:r:o:t:h" opt "$@"; do
+while getopts ":i:r:o:t:x:m:h" opt "$@"; do
     case "${opt}" in
         i) READS="${OPTARG}" ;;
         r) REF="${OPTARG}" ;;
         o) OUTPUT_DIR="${OPTARG}" ;;
         t) THREADS="${OPTARG}" ;;
+        x) PRESET="${OPTARG}" ;;
+        m) MM2_BIN="${OPTARG}" ;;
         h) usage; exit 0 ;;
         :) echo "Error: Option -${OPTARG} requires an argument." >&2; usage; exit 1 ;;
         \?) echo "Error: Unknown option -${OPTARG}." >&2; usage; exit 1 ;;
     esac
 done
 
-###############################################################################
-# Validation
-###############################################################################
 errors=0
 [ -z "${READS}" ]      && echo "Error: -i READS_FASTA is required." >&2 && errors=$((errors+1))
 [ -z "${REF}" ]        && echo "Error: -r REF_FA is required." >&2 && errors=$((errors+1))
@@ -93,13 +60,13 @@ READS="$(realpath "${READS}")"
 REF="$(realpath "${REF}")"
 OUTPUT_DIR="$(realpath -m "${OUTPUT_DIR}")"
 
-MM2_BIN=""
-if command -v minimap2 &>/dev/null; then
-    MM2_BIN="minimap2"
-fi
 if [ -z "${MM2_BIN}" ]; then
-    echo "Error: 'minimap2' not found in PATH." >&2
-    echo "  Install: conda install -c bioconda minimap2  (then activate your environment)" >&2
+    if command -v minimap2 &>/dev/null; then
+        MM2_BIN="$(command -v minimap2)"
+    fi
+fi
+if [ -z "${MM2_BIN}" ] || [ ! -x "${MM2_BIN}" ]; then
+    echo "Error: minimap2 binary not found or not executable: ${MM2_BIN:-<none>}" >&2
     exit 1
 fi
 
@@ -112,25 +79,20 @@ echo "=== minimap2 ground-truth mapping ==="
 echo "  reads     : ${READS}"
 echo "  reference : ${REF}"
 echo "  output    : ${PAF}"
+echo "  preset    : ${PRESET}"
 echo "  threads   : ${THREADS}"
-echo "  minimap2  : ${MM2_BIN}"
+echo "  minimap2  : ${MM2_BIN} ($("${MM2_BIN}" --version))"
 echo ""
 
-###############################################################################
-# Run minimap2
-###############################################################################
-/usr/bin/time -vpo "${TIME_FILE}" \
-    "${MM2_BIN}" -x map-ont -t "${THREADS}" -o "${PAF}" "${REF}" "${READS}" \
+/usr/bin/time -v -o "${TIME_FILE}" \
+    "${MM2_BIN}" -x "${PRESET}" -t "${THREADS}" -o "${PAF}" "${REF}" "${READS}" \
     2> "${OUTPUT_DIR}/minimap2.err"
 
 echo ""
 echo "Done."
-echo ""
-echo "=== Output files ==="
 ls -lh "${PAF}" "${TIME_FILE}" 2>/dev/null
 echo ""
 echo "Timing summary:"
 grep -E "Elapsed|Maximum resident" "${TIME_FILE}" 2>/dev/null | sed 's/^\t/  /' || true
 echo ""
-echo "Mapped reads: $(grep -v '^$' "${PAF}" 2>/dev/null | wc -l) lines in PAF"
-echo "Use ${PAF} as input to -g in scripts 5 or 6."
+echo "Mapped PAF lines: $(grep -v '^$' "${PAF}" 2>/dev/null | wc -l)"

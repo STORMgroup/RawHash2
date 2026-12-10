@@ -36,6 +36,11 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 
 # Recent changes
 
+* **v2.5 (developed as part of RawGate):**
+  * **Next-generation R10.x mapping engine:** TV denoising + 0D persistent extrema, peak/valley mixed-radix quantization, soft boundary-flip probing (`--probe-budget 9`), margin-based reference seed selection, speed-invariant coordinates, dynamic chunk overlap, speed-scaled TV smoothing, and runner-up ratio decision rule.
+  * **Activity-gated robust normalization (`--robust-norm`):** Default on for `-x r10` / `-x r10large`, handling sustained flat stalls, DC drift, and trimmed-span Remora peak normalization.
+  * **Unified presets & tiered CLI help:** `-x r10` (default) and `-x r10large` with legacy R9/t-test presets separated (`--help`, `--help-advanced`, `--help-legacy`).
+  * **POD5 v0.3.49:** Updated POD5 library with shared `libpod5_format.so` default on Linux and relocatable `$ORIGIN/../lib` packaging.
 * **v2.2 release highlights:**
   * **CMake build system & pure C codebase:** Full CMake support alongside standalone GNU Make; all core source is C99 (compiled as C++11 only when POD5/HDF5/gRPC are enabled).
   * **External segmentation & low-memory batch loading:** Support for `--peaks-file`, `--events-file`, `--events-pos-file` (chunk-by-chunk mapping of external events), and `--moves-file` (Dorado move tables) with offset-indexed batch loading and arbitrary line length support.
@@ -57,8 +62,8 @@ RawHash performs real-time mapping of nanopore raw signals. When the prefix of r
 | Libraries & utilities | `zlib` dev headers (`zlib1g-dev` / `zlib-devel`), `curl` or `wget` | System `zlib` and `curl` (included) |
 
 > **Compiler notes:**
-> * **POD5 (default):** When POD5 support is enabled, all source files are compiled as C++11 and linked against POD5 v0.3.36 pre-built static libraries. On Linux, **GCC 11 or later is required** (GCC 8.x/9.x fail at link time against the pre-built POD5 archives). On macOS, pre-built POD5 v0.3.36 archives are available for **Apple Silicon (`arm64`) only**; Intel macOS (`x86_64`) requires disabling POD5 (`NOPOD5=1` or `-DENABLE_POD5=OFF`).
-> * **Using a non-default compiler or Conda toolchain:** On older Linux clusters whose system GCC is < 11, either load a newer GCC module and pass `CXX=/path/to/g++ CC=/path/to/gcc` (Make) or `-DCMAKE_CXX_COMPILER=/path/to/g++ -DCMAKE_C_COMPILER=/path/to/gcc` (CMake), or install a self-contained toolchain via Conda: `conda create -n rawhash2-build cxx-compiler cmake make zlib`.
+> * **POD5 (default):** When POD5 support is enabled, all source files are compiled as C++11 and linked against POD5 v0.3.49. On Linux, RawHash2 links dynamically against `libpod5_format.so` by default (requires glibc 2.28+ / GCC 7+ libstdc++; static linking via `POD5_STATIC=1` or `-DPOD5_STATIC=ON` requires GCC 14+). On macOS, pre-built POD5 v0.3.49 archives are available for **Apple Silicon (`arm64`) only**; Intel macOS (`x86_64`) requires disabling POD5 (`NOPOD5=1` or `-DENABLE_POD5=OFF`).
+> * **Using a non-default compiler or Conda toolchain:** On older Linux clusters, you can pass `CXX=/path/to/g++ CC=/path/to/gcc` (Make) or `-DCMAKE_CXX_COMPILER=/path/to/g++ -DCMAKE_C_COMPILER=/path/to/gcc` (CMake), or install a self-contained toolchain via Conda: `conda create -n rawhash2-build cxx-compiler cmake make zlib`.
 > * **Pure C99 build (no POD5/HDF5/gRPC):** With `make NOPOD5=1` (or `-DENABLE_POD5=OFF`), RawHash2 compiles as pure C99 with any C99-compatible C compiler (`gcc`, `clang`, etc.), though POD5 input will not be available.
 > * **CPU portability:** Default builds compile with `-march=native` for maximum speed on the build host. If you plan to run the binary across heterogeneous cluster nodes, add `PORTABLE=1` (Make) or `-DPORTABLE=ON` (CMake) to target portable `x86-64-v2` (or override with `MARCH=...` / `-DARCH_FLAG=...`).
 
@@ -516,5 +521,7 @@ If you use RawAlign (i.e., the alignment functionality integrated in RawHash2) p
 ```
 
 # Acknowledgement
+
+The RawHash2 v2.5 R10.x mapping, seeding, and robust normalization improvements were developed as part of **RawGate** (manuscript in preparation).
 
 RawHash2 uses [klib](https://github.com/attractivechaos/klib), some code snippets from [Minimap2](https://github.com/lh3/minimap2) (e.g., pipelining, hash table usage, DP and RMQ-based chaining) and the R9.4 segmentation parameters from [Sigmap](https://github.com/haowenz/sigmap). RawHash2 uses the DTW integration as proposed in RawAlign (please see the citation details above).

@@ -192,7 +192,7 @@ fi
 # Run refinement
 ###############################################################################
 echo "Running Remora refinement..."
-/usr/bin/time -vpo "${TIME_FILE}" \
+/usr/bin/time -v -o "${TIME_FILE}" \
     python "${REFINE_SCRIPT}" "${PYTHON_ARGS[@]}"
 
 echo ""

@@ -86,6 +86,12 @@ if(NOT ENABLE_POD5)
 else()
     target_include_directories(rawhash2 PRIVATE ${POD5_INCLUDE_DIRS})
     target_link_libraries(rawhash2 PRIVATE ${POD5_LIBRARIES})
+    if(POD5_RPATH)
+        set_target_properties(rawhash2 PROPERTIES
+            BUILD_RPATH "${POD5_RPATH}"
+            INSTALL_RPATH "$ORIGIN/../lib"
+        )
+    endif()
     add_dependencies(rawhash2 pod5_external)
 endif()
 
@@ -140,7 +146,7 @@ target_link_libraries(rawhash2 PRIVATE
 )
 
 # --- C++ runtime libraries (Linux only) ---
-# POD5 v0.3.36 static archives (libarrow.a, libpod5_format.a) reference C++
+# POD5 v0.3.49 static archives (libarrow.a, libpod5_format.a) reference C++
 # stdlib symbols that must be resolved after those archives:
 #   - std::filesystem (from file_writer.cpp) needs -lstdc++fs on GCC < 9
 #     (harmless stub on GCC 9+)
