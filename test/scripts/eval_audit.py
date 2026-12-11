@@ -231,7 +231,7 @@ def evaluate(paf_path, truth_path, map_err_path=None, chunk_ms=800.0,
                     if q_mq >= 30: tun_mq30 += 1
                     if q_mq >= 60: tun_mq60 += 1
                     r_chr, r_s = t[5], int(t[7])
-                    tun_bins[(r_chr, r_s // 1000000)] += 1
+                    tun_bins[(r_chr, r_s // 10000)] += 1
                 else:
                     tot["tn"] += 1
                     tun_unmapped += 1
@@ -330,17 +330,18 @@ def evaluate(paf_path, truth_path, map_err_path=None, chunk_ms=800.0,
         extra_hdr += f", heldout_excl={excl_ignored}"
     if failed_pk_ignored > 0:
         extra_hdr += f", failed_peaks_dropped={failed_pk_ignored}"
-    print(f"PAF: {os.path.basename(paf_path)}  (N={n_reads}, scored={scored_n}, split_ignored={split_ignored}{extra_hdr}, truth_mapped={n_tr_mapped}, foldback_opp_strand={wrong_strand})")
-    print(f"  TRUE_ALL  : F1={f1_tr_all:.4f} (P={p_tr_all:.4f} R_true={r_tr_all:.4f})  TP={tp_v} FP={fp_v} FN_unmap={fn_v} FP_wrongloc={fp_mt} TN={tn_v}")
-    print(f"  ALL_SUP   : F1={f1_all:.4f} (P={p_all:.4f} R={r_all:.4f})  [legacy rh2 pafstats F1]")
-    print(f"  MAPPED_TR : F1={f1_mt:.4f} (P={p_mt:.4f} R_true={r_mt:.4f})  [truth_unmapped: mapped={tun_mapped}, unmapped={tun_unmapped}]")
+    tun_total = tun_mapped + tun_unmapped
+    print(f"PAF: {os.path.basename(paf_path)}  (N={n_reads}, scored={scored_n}, split_ignored={split_ignored}{extra_hdr}, truth_mapped={n_tr_mapped}, truth_unmapped={tun_total}, foldback_opp_strand={wrong_strand})")
+    print(f"  MAPPED_TR : F1={f1_mt:.4f} (P={p_mt:.4f} R_true={r_mt:.4f})  TP={tp_mt} FP_wrongloc={fp_mt} FN_unmap={fn_v}  (N={n_tr_mapped}) [headline: truth-mapped reads]")
     if tun_mapped > 0:
         top_bins = sorted(tun_bins.items(), key=lambda kv: -kv[1])
         top1_bin, top1_n = top_bins[0]
         top10_n = sum(v for _, v in top_bins[:10])
-        print(f"  UNMAP_TR  : mapped={tun_mapped} (MQ>=30:{tun_mq30}, MQ60:{tun_mq60}) | top1_1Mb={top1_n} ({100.0*top1_n/tun_mapped:.1f}% at {top1_bin[0]}:{top1_bin[1]}Mb) | top10_1Mb={top10_n} ({100.0*top10_n/tun_mapped:.1f}%)")
+        print(f"  UNMAP_TR  : total={tun_total} mapped={tun_mapped} (MQ>=30:{tun_mq30}, MQ60:{tun_mq60}) | top1_10kb={top1_n} ({100.0*top1_n/tun_mapped:.1f}% at {top1_bin[0]}:{top1_bin[1]*10}kb) | top10_10kb={top10_n} ({100.0*top10_n/tun_mapped:.1f}%)")
     else:
-        print(f"  UNMAP_TR  : mapped=0 (unmapped={tun_unmapped})")
+        print(f"  UNMAP_TR  : total={tun_total} mapped=0 (unmapped={tun_unmapped})")
+    print(f"  TRUE_ALL  : F1={f1_tr_all:.4f} (P={p_tr_all:.4f} R_true={r_tr_all:.4f})  TP={tp_v} FP={fp_v} FN_unmap={fn_v} FP_wrongloc={fp_mt} TN={tn_v} [all-reads supplement]")
+    print(f"  ALL_SUP   : F1={f1_all:.4f} (P={p_all:.4f} R={r_all:.4f})  [legacy rh2 pafstats F1]")
     print(f"  UNIQ_MQ60 : F1={f1_u60_t:.4f} (P={p_u60_t:.4f} R_true={r_u60_t:.4f} legF1={f1_u60_leg:.4f})  (N={n_u60})")
     print(f"  AMB_MQ<60 : F1={f1_amb_t:.4f} (P={p_amb_t:.4f} R_true={r_amb_t:.4f})  (N={n_amb})")
     print(f"  SPEED_CAL : ref/q span median={med_ratio:.3f} (5-95%={p05_ratio:.2f}..{p95_ratio:.2f})")

@@ -524,17 +524,12 @@ int main(int argc, char *argv[])
 				fprintf(stderr, "[W::%s] --r10 overrides '-x %s' with '-x r10' (prefer '-x r10' or '-x r10large').\n", __func__, user_preset);
 				ri_set_opt("r10", &ipt, &opt);
 			}
-		} else if (c == 374) { // --moves-file: auto-set defaults (user can override in second pass)
-			opt.skip_first_events = 1;
-			ipt.diff = -1; // disable sig-diff filtering: move tables give best accuracy without it
-		} else if (c == 372) { // --peaks-file: auto-set defaults (user can override in third pass)
-			if (opt.norm_mode == 0) opt.skip_first_events = 1; // legacy plain norm: trim leading stall (robust norm trims [first_peak, last_peak] directly)
-			ipt.diff = -1; // disable sig-diff filtering: peaks give 1:1 event-to-base
 		}
 	}
 	o = KETOPT_INIT;
 
 	int q_set_by_user = 0, n_buckets_set_by_user = 0;
+	int diff_set_by_user = 0, skip_first_set_by_user = 0;
 	while ((c = ketopt(&o, argc, argv, 1, opt_str, long_options)) >= 0) {
 		if (c == 'd') fnw = o.arg;
 		else if (c == 'p') fpore = o.arg;
@@ -612,7 +607,7 @@ int main(int argc, char *argv[])
 		else if (c == 344) {ipt.flag |= RI_I_STORE_SIG;} // --store-sig
 		else if (c == 345) {ipt.flag |= RI_I_SIG_TARGET;} // --sig-target
 		else if (c == 346) {opt.flag |= RI_M_NO_ADAPTIVE;} // --disable-adaptive
-		else if (c == 347) {ipt.diff = atoi(o.arg);} // --sig-diff INT
+		else if (c == 347) {ipt.diff = atoi(o.arg); diff_set_by_user = 1;} // --sig-diff INT
 		else if (c == 348) {opt.flag |= RI_M_ALIGN;} // --align
 		else if (c == 349) opt.flag |= RI_M_DTW_EVALUATE_CHAINS; // --dtw-evaluate-chains
 		else if (c == 350) opt.flag |= RI_M_DTW_OUTPUT_CIGAR; // --dtw-output-cigar
@@ -665,7 +660,7 @@ int main(int argc, char *argv[])
 		else if (c == 386) live_opt.no_sig_filter = 1; // --live-no-sig-filter
 		else if (c == 387) live_opt.uncalibrated = 1; // --live-uncalibrated
 #endif
-		else if (c == 388) opt.skip_first_events = (uint32_t)atoi(o.arg); // --skip-first-events
+		else if (c == 388) { opt.skip_first_events = (uint32_t)atoi(o.arg); skip_first_set_by_user = 1; } // --skip-first-events
 		else if (c == 389) opt.debug_read = o.arg; // --debug-read
 		// removed: case 390 (quant-sig-diff) — merged into --sig-diff (case 347)
 		else if (c == 391) { ipt.n_buckets = atoi(o.arg); n_buckets_set_by_user = 1; } // --n-buckets
@@ -754,6 +749,15 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+	/* Apply external segmentation defaults after all CLI options (including --no-robust-norm) are parsed. */
+	if (fmoves) {
+		if (!skip_first_set_by_user) opt.skip_first_events = 1;
+		if (!diff_set_by_user) ipt.diff = -1;
+	} else if (fpeaks) {
+		if (!skip_first_set_by_user && opt.norm_mode == 0) opt.skip_first_events = 1;
+		if (!diff_set_by_user) ipt.diff = -1;
+	}
+
 	if (argc == o.ind || fp_help == stdout) {
 		if (help_mode == 0) help_mode = 1;
 
@@ -777,7 +781,7 @@ int main(int argc, char *argv[])
 			fprintf(fp_help, "      Rawsamble (R10.x all-vs-all overlapping) presets:\n");
 			fprintf(fp_help, "        r10ava             R10.x all-vs-all overlapping (universal default; e=14, w=4)\n");
 			fprintf(fp_help, "        r10ava-fast        R10.x faster/lower-RAM overlapping for large or deep datasets (e=13, w=4, pb=0)\n");
-			fprintf(fp_help, "        r10ava-short       R10.x overlapping for short-read datasets (<1.5 kb, e.g. viral genomes; e=11, w=2)\n");
+			fprintf(fp_help, "        r10ava-short       R10.x overlapping for ultra-short viral/small-pool datasets (<1 kb; e=11, w=2)\n");
 			fprintf(fp_help, "      (See --help-legacy for R9.4, R10 t-test, and R9 Rawsamble presets.)\n");
 
 			fprintf(fp_help, "\n  Input/Output:\n");
@@ -793,7 +797,7 @@ int main(int argc, char *argv[])
 
 			fprintf(fp_help, "\n  Indexing:\n");
 			fprintf(fp_help, "    -d FILE        dump index to FILE (strongly recommended before mapping) []\n");
-			fprintf(fp_help, "    -I NUM         split index for every ~NUM input bases [8G]\n");
+			fprintf(fp_help, "    -I NUM         split index for every ~NUM input bases (~9-16 GB RAM/Gbp in ava) [8G]\n");
 			fprintf(fp_help, "    -e INT         number of extrema/events packed per seed [%d] (also applies during mapping)\n", ipt.e);
 			fprintf(fp_help, "    -w INT         reference seed-selection window size [%d]\n", ipt.w);
 			fprintf(fp_help, "    --store-sig    store reference signal in index (required for DTW alignment)\n");

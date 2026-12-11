@@ -158,7 +158,7 @@ RawHash2 v2.5 defaults to **`-x r10`** (no `-x` flag required for R10.x genomes 
 | **`r10large`** *(alias: `r10fast`)* | R10.4 / R10.4.1 large genomes `>= 500 Mb` (e.g., mouse, human) | `k=9, e=13, w=4` (same query parameters as `r10`) |
 | **`r10ava`** | R10.x all-vs-all overlapping (Rawsamble universal default) | `k=9, e=14, w=4`, persistence, `--probe-budget 3`, `--bw 2000`, `--chain-gap-scale 0.5`, `--occ-frac 0.001` |
 | **`r10ava-fast`** *(alias: `r10ava-large`)* | R10.x faster / lower-RAM overlapping for large or deep datasets | `k=9, e=13, w=4`, `--probe-budget 0`, `--min-score 30`, `--min-score2 50` |
-| **`r10ava-short`** *(alias: `r10ava-viral`)* | R10.x overlapping for short-read datasets (`< 1.5 kb`, e.g., viral amplicons) | `k=9, e=11, w=2`, `--probe-budget 3`, `--min-score 20`, `--min-score2 50`, `--min-anchors 3` |
+| **`r10ava-short`** *(alias: `r10ava-viral`)* | R10.x overlapping for ultra-short viral/small-pool datasets (`< 1 kb` amplicons) | `k=9, e=11, w=2`, `--probe-budget 3`, `--min-score 20`, `--min-score2 50`, `--min-anchors 3` |
 
 **Sensitivity / speed dial (`--probe-budget`):** Both `-x r10` and `-x r10large` default to `--probe-budget 9` (boundary-flip soft probes per query seed). Lowering toward `0` increases speed; raising to `11–13` slightly improves short-read recall at higher CPU cost.
 
@@ -285,9 +285,14 @@ miniasm ava.paf > ava.gfa
 R10.x overlap presets:
 * **`r10ava`** *(universal default)*: balanced accuracy and speed across low-, medium-, and high-coverage long-read and metagenomic datasets (`e=14, w=4, --probe-budget 3`).
 * **`r10ava-fast`** *(alias: `r10ava-large`)*: faster, lower-memory zero-probing overlapping (`e=13, w=4, --probe-budget 0`) for very large or ultra-deep datasets.
-* **`r10ava-short`** *(alias: `r10ava-viral`)*: denser seeds and lower chaining thresholds (`e=11, w=2, --min-score2 50, --min-anchors 3`) for datasets dominated by short reads (`< 1.5 kb`, such as viral amplicon sequencing).
+* **`r10ava-short`** *(alias: `r10ava-viral`)*: denser seeds and lower chaining thresholds (`e=11, w=2, --min-score2 50, --min-anchors 3`) tailored for ultra-short viral / small-pool amplicon datasets (`< 1 kb`, e.g., SARS-CoV-2). For larger short-read bacterial pools (~1–2 kb, e.g., `d4` *E. coli*), use `-x r10ava-sensitive` (high recall) or `-x r10ava` (high precision).
 
-Legacy presets (`r10ava-ttest`, `r10ava-sensitive`, and R9.4 `ava` / `ava-sensitive` / `ava-viral` / `ava-large`) remain available under `--help-legacy`. Use `-I NUM` (default `8G`) to control the target-base index batch size (matching `minimap2`).
+Legacy presets (`r10ava-ttest`, `r10ava-sensitive`, and R9.4 `ava` / `ava-sensitive` / `ava-viral` / `ava-large`) remain available under `--help-legacy`.
+
+**Important Rawsamble notes:**
+* **Same-strand overlapping (`~2x` total assembly length):** Because raw nanopore signals are read directionally (5'→3') without reverse-complement signals, Rawsamble finds same-strand overlaps and `miniasm` assembles forward (`+`) and reverse (`-`) strands separately (~2× genome length at full coverage). For controlled sequence-space comparisons, compare against `minimap2 -x ava-ont --for-only` (and use both-strand `minimap2 -x map-ont` for ground-truth read-to-reference evaluation).
+* **Index batch size & RAM (`-I NUM`, default `8G`):** All-vs-all signal indexing uses roughly **9–16 GB RAM per Gbp** of indexed read signal (~70–130 GB for a full `8G` batch). On memory-constrained systems, pass a smaller batch size (e.g., `-I 2G` or `-I 4G`).
+* **Reproducing the published Rawsamble paper (*Bioinformatics*, 2026):** In v2.5, `-x r10ava`, `-x r10ava-large` (`r10ava-fast`), and `-x r10ava-viral` (`r10ava-short`) switched from t-test segmentation to persistence-based seeding. To reproduce the published Rawsamble paper results, use RawHash2 `v2.2.x` (or pass `-x r10ava-ttest`).
 
 ## Troubleshooting
 

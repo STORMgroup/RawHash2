@@ -1,12 +1,8 @@
-# Rawsamble - `d4_ecoli_r1041` (*E. coli* R10.4.1, 5 kHz)
+# Rawsamble Evaluation: `d4_ecoli_r1041`
 
-We assume your current directory points to this directory ([`d4_ecoli_r1041`](./)). The script automatically uses the repository's `bin/rawhash2` binary (override with `RAWHASH2_BIN=/path/to/rawhash2`).
+Note: `d4_ecoli_r1041` is a short-read R10.4.1 dataset (read N50 ~1.3 kb; below `miniasm`'s default 2 kb minimum overlap length), so it is primarily used for short-read overlap evaluation (`-x r10ava-sensitive` default here for balanced recall/precision on a 200k-read bacterial pool; use `-x r10ava-short` only on ultra-short viral/small-pool datasets `< 1 kb`). For long-read *de novo* assembly evaluation, see `../d5_scerevisiae_r1041/`.
 
-## Run All-vs-All Overlapping & Assembly Evaluation
-
-The script below runs: 1) Rawsamble (`-x r10ava`) for all-vs-all raw nanopore signal overlapping, 2) `minimap2` (`-x ava-ont --for-only`) for basecalled read overlapping, 3) `miniasm` to generate assembly graphs from both outputs, and 4) GFA/overlap evaluation metrics.
-
-Pass the desired thread count as the first argument (default: 32):
+Runs 1) RawHash2 Rawsamble (`-x r10ava-sensitive` by default), 2) the controlled same-strand baseline `minimap2 -x ava-ont --for-only`, 3) `miniasm`, and 4) overlap + Method 1 GFA metrics against both-strand `minimap2 -x map-ont` ground truth.
 
 ```bash
 bash run_rawhash2.sh 32
