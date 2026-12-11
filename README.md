@@ -6,7 +6,7 @@
 >
 > [![CMU-SAFARI/RawHash Stars](https://img.shields.io/github/stars/CMU-SAFARI/RawHash?style=social)](https://github.com/CMU-SAFARI/RawHash) [![CMU-SAFARI/RawHash Forks](https://img.shields.io/github/forks/CMU-SAFARI/RawHash?style=social)](https://github.com/CMU-SAFARI/RawHash/network/members) [![Earlier Releases](https://img.shields.io/github/v/release/CMU-SAFARI/RawHash?label=earlier%20releases&color=blue)](https://github.com/CMU-SAFARI/RawHash/releases)
 >
-> Active development now continues here in [**STORMgroup/RawHash2**](https://github.com/STORMgroup/RawHash2). The latest stable citable release is [**v2.2**](https://github.com/STORMgroup/RawHash2/releases/tag/v2.2) on `main`. This **`rawhash2.5`** branch is a **pre-release** integrating our next-generation R10.x mapping engine developed as part of **RawGate** (manuscript in preparation; do not attribute v2.5 benchmark results to the published RawHash2 v2.1 paper).
+> Active development now continues here in [**STORMgroup/RawHash2**](https://github.com/STORMgroup/RawHash2). The latest stable citable release is [**v2.2.1**](https://github.com/STORMgroup/RawHash2/releases/tag/v2.2.1) on `main`. This **`rawhash2.5`** branch is a **pre-release** integrating our next-generation R10.x mapping engine developed as part of **RawGate** (manuscript in preparation; do not attribute v2.5 benchmark results to the published RawHash2 v2.1 paper).
 
 <p align="center" width="100%">
   <picture>
@@ -64,7 +64,7 @@ RawHash2 supports **POD5** (recommended, ONT default), **FAST5**, **SLOW5**, and
 
 ## Quick Start
 
-* **Option 1: Stable release binaries (`v2.2`)** — see [GitHub Releases](https://github.com/STORMgroup/RawHash2/releases) for portable pre-built `Linux-x86_64` and `macOS-arm64` tarballs, or the submodule-complete source tarball (GitHub's auto-generated "Source code" archives do **not** include submodules).
+* **Option 1: Stable release binaries (`v2.2.1`)** — see [GitHub Releases](https://github.com/STORMgroup/RawHash2/releases) for portable pre-built `Linux-x86_64` and `macOS-arm64` tarballs, or the submodule-complete source tarball (GitHub's auto-generated "Source code" archives do **not** include submodules).
 * **Option 2: Build the `rawhash2.5` pre-release from GitHub (`--recursive` is required for submodules):**
 
 ```bash
@@ -205,7 +205,7 @@ Throughput is measured as CPU ms per 4,000-sample chunk (`800 ms` at 5 kHz; `1,0
 | *O. sativa* Rice (`d8`), `-x r10large` | 386 Mb | 2.00 ms | 400 | 2 |
 | *H. sapiens* HG002 (`d10`), `-x r10large` | 3.12 Gb | 9.60 ms | 83 | 7 |
 
-*(Numbers above are from the 10k-read small validation sets on branch `rawhash2.5`; full-dataset `d1`–`d10` evaluation is upcoming.)*
+*(Numbers above are from the 10k-read validation sets on branch `rawhash2.5`.)*
 
 ## PAF Output Format & Custom Tags
 

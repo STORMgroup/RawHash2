@@ -14,11 +14,14 @@ import numpy as np
 def find_samtools():
     p = shutil.which("samtools")
     if p: return p
-    for cand in [
+    cands = []
+    if os.environ.get("CONDA_PREFIX"):
+        cands.append(os.path.join(os.environ["CONDA_PREFIX"], "bin", "samtools"))
+    cands.extend([
         os.path.expanduser("~/miniconda3/envs/rawhash2-env/bin/samtools"),
         os.path.expanduser("~/.conda/envs/rawhash2-env/bin/samtools"),
-        "/fs/cbcb-lab/storm/firtina/miniconda3/envs/rawhash2-env/bin/samtools",
-    ]:
+    ])
+    for cand in cands:
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return None

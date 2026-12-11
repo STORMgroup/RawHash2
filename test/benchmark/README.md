@@ -302,7 +302,7 @@ Run parameters:
   preset     : sensitive
   threads    : 8
   chemistry  : R10.4.1
-  extra      : --r10
+  extra      : (none)
 
 --- Throughput and Confusion Matrix ---
 Summary: 5000 reads, 3145 mapped (62.90%)

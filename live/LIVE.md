@@ -578,7 +578,7 @@ rm -f server.csr ext.cnf ca.srl
 
 **0% mapping rate:**
 
-1. **Preset/model mismatch**: The preset (`-x`), pore model (`-p`), and `--r10` flag must match between indexing and live mapping.
+1. **Preset/model mismatch**: The preset (`-x`) and pore model (`-p`) must match between indexing and live mapping.
 2. **Signal format**: Use `--live-debug` to inspect raw signal ranges. ADC values (~0-10000) indicate int16; pA values (~50-150) indicate float32.
 3. **Wrong calibration mode**: If using `--live-uncalibrated` with a calibrated server (or vice versa), the signal will be misinterpreted.
 

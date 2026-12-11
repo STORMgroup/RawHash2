@@ -103,9 +103,9 @@ echo ""
 echo "============================================"
 echo "[2/4] Building R10 index from E. coli ref"
 echo "============================================"
-bin/rawhash2 -x sensitive --r10 \
+bin/rawhash2 -x r10 \
     -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
-    -d "$WORK_DIR/test.idx" test/data/d9_ecoli_r1041/ref.fa || {
+    -d "$WORK_DIR/test.idx" test/data/d4_ecoli_r1041/ref.fa || {
     echo "[ERROR] Index build failed."
     exit 1
 }
@@ -156,7 +156,7 @@ position = "SimPosition"
 
 [[sample]]
 name = "E_coli_CFT073"
-input_genome = "$RAWHASH2_ROOT/test/data/d9_ecoli_r1041/ref.fa"
+input_genome = "$RAWHASH2_ROOT/test/data/d4_ecoli_r1041/ref.fa"
 mean_read_length = 8000
 weight = 1
 EOF

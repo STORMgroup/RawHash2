@@ -46,7 +46,7 @@ cd ./evaluation/read_mapping
 ### Accuracy & Throughput Auditing (`scripts/eval_audit.py`)
 
 `scripts/eval_audit.py` evaluates RawHash2 PAFs against minimap2 ground truth (`true_mappings.paf`):
-* Reports true-all F1 (`TRUE_ALL`), precision/recall over truth-mapped reads (`MAPPED_TR`), unique (`MAPQ=60`) vs ambiguous (`MAPQ<60`) breakdown, truth-unmapped call breakdown (`UNMAP_TR`, including MAPQ and 1-Mb pile-up concentration), speed calibration (`ref/q` span ratio), per-chunk precision, and throughput (`BP/s`, `ms/read`, `ms/chunk`, `ch/core`).
+* Reports headline precision/recall/F1 over truth-mapped reads (`MAPPED_TR`), truth-unmapped call breakdown (`UNMAP_TR`, including total/mapped counts, MAPQ, and 10-kb pile-up concentration), all-reads supplement (`TRUE_ALL`, `ALL_SUP`), unique (`MAPQ=60`) vs ambiguous (`MAPQ<60`) breakdown, speed calibration (`ref/q` span ratio), per-chunk precision, and throughput (`BP/s`, `ms/read`, `ms/chunk`, `ch/core`).
 * **Dorado split-read handling:** Automatically detects Dorado `0.9.2` split-read parent IDs from the sibling `reads_ref_aligned.bam` (`pi:Z:` tags, requires `samtools`) and excludes split parents from accuracy scoring by default (pass `--include-splits` to disable).
 * **Held-out & Remora filtering:** Supports `--exclude-ids` / `--only-ids` (to hold out development reads when scoring full datasets) and `--peaks-file FILE --filter-failed-peaks` (to exclude reads whose Remora refinement collapsed).
 
@@ -60,7 +60,7 @@ See **[benchmark/README.md](./benchmark/README.md)** for step-by-step scripts co
 
 ### Read Overlapping (Rawsamble)
 
-See **[evaluation/rawsamble/README.md](./evaluation/rawsamble/README.md)** for all-vs-all R10.x overlapping and `miniasm` assembly evaluation on *E. coli* (`d4_ecoli_r1041`).
+See **[evaluation/rawsamble/README.md](./evaluation/rawsamble/README.md)** for all-vs-all R10.x overlapping and `miniasm` *de novo* assembly evaluation (`d5_scerevisiae_r1041` long-read assembly and `d4_ecoli_r1041` short-read overlaps).
 
 ### Live Streaming Evaluation (MinKNOW / POD5 Replay / Icarust)
 

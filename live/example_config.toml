@@ -45,8 +45,8 @@ name = "E_coli_CFT073"
 
 # IMPORTANT: Use an absolute path here. Relative paths resolve from the
 # Icarust binary's working directory, which may not be what you expect.
-# This file is included in RawHash2: test/data/d9_ecoli_r1041/ref.fa
-input_genome = "/path/to/RawHash2/test/data/d9_ecoli_r1041/ref.fa"
+# This file is included in RawHash2: test/data/d4_ecoli_r1041/ref.fa
+input_genome = "/path/to/RawHash2/test/data/d4_ecoli_r1041/ref.fa"
 
 mean_read_length = 8000
 weight = 1
