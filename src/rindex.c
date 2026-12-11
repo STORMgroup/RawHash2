@@ -39,6 +39,10 @@ typedef struct {
 	ri_sig_file_t *sfp; //pointer to the current fast5 file
 	char **sf; //fast5 file names (multi if directory is given, single if single file is given)
 	int n_threads;
+	int norm_mode;
+	float tv_speed_scale;
+	float tv_pivot;
+	float speed_inv;
 	uint32_t *sig_lens;
 	uint32_t sig_lens_cap;
 } pipeline_t;
@@ -349,6 +353,111 @@ ri_sig_t** ri_sig_read(pipeline_t *pl,
 	return a;
 }
 
+static void sketch_one_sig(const pipeline_t *p, ri_sig_t *t, mm128_v *out_a, uint32_t *rid_out, uint32_t *len_out)
+{
+	if (!t || !t->name || !t->sig || t->l_sig == 0) return;
+	*rid_out = t->rid;
+	uint32_t s_len = 0;
+	double s_sum = 0, s_std = 0;
+	uint32_t n_events_sum = 0;
+	const ri_idx_t *ri = p->ri;
+
+	if (ri->flag & RI_I_PERSISTENCE) {
+		float *v1 = NULL, *v2 = NULL;
+		uint32_t *p1 = NULL, *p2 = NULL, n1 = 0, n2 = 0;
+		int8_t *t1 = NULL, *t2 = NULL;
+		float spb = (ri->sample_per_base > 0.0f) ? ri->sample_per_base : 1.0f;
+		float rho_ref = (ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : 0.48f;
+		uint32_t non_stall_samples = t->l_sig;
+		int regime_reset = 0, is_stall_chunk = 0;
+		if (p->tv_speed_scale > 0.0f || p->norm_mode > 0) {
+			detect_events_persistence_ex(0, t->l_sig, t->sig, NULL, 0,
+				ri->tv_lambda, p->tv_speed_scale, p->tv_pivot, 0.0f, rho_ref,
+				ri->pers_delta, ri->pers_delta2,
+				&s_sum, &s_std, &n_events_sum,
+				&v1, &p1, &t1, &n1, &v2, &p2, &t2, &n2,
+				p->norm_mode, /*is_full=*/1, &non_stall_samples, &regime_reset, &is_stall_chunk);
+		} else {
+			detect_events_persistence(0, t->l_sig, t->sig, ri->tv_lambda, ri->pers_delta, ri->pers_delta2,
+				&s_sum, &s_std, &n_events_sum, &v1, &p1, &t1, &n1, &v2, &p2, &t2, &n2);
+		}
+		if (is_stall_chunk) {
+			*len_out = 1;
+			free(v1); free(p1); free(t1);
+			free(v2); free(p2); free(t2);
+			return;
+		}
+		uint32_t eff_s_len = (p->norm_mode > 0) ? non_stall_samples : t->l_sig;
+		uint32_t n_read_bp = 1;
+		if (p->speed_inv > 0.0f) {
+			float rho = (p->speed_inv >= 0.99f && ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : ((p->speed_inv >= 0.99f) ? 0.48f : p->speed_inv);
+			float prior_bp = 20.0f;
+			float spb_est = ((float)eff_s_len + prior_bp * spb) / ((float)n1 / rho + prior_bp);
+			if (spb_est < 5.0f) spb_est = 5.0f;
+			if (spb_est > 40.0f) spb_est = 40.0f;
+			for (uint32_t j = 0; j < n1; ++j) p1[j] = (uint32_t)((float)p1[j] / spb_est + 0.5f);
+			for (uint32_t j = 0; j < n2; ++j) p2[j] = (uint32_t)((float)p2[j] / spb_est + 0.5f);
+			n_read_bp = (uint32_t)((float)eff_s_len / spb_est + 0.5f);
+		} else {
+			for (uint32_t j = 0; j < n1; ++j) p1[j] = (uint32_t)((float)p1[j] / spb + 0.5f);
+			for (uint32_t j = 0; j < n2; ++j) p2[j] = (uint32_t)((float)p2[j] / spb + 0.5f);
+			n_read_bp = (uint32_t)((float)t->l_sig / spb + 0.5f);
+		}
+		if (n_read_bp == 0) n_read_bp = 1;
+		*len_out = n_read_bp;
+
+		int has_scale2 = (ri->pers_delta2 > 0.0f) ? 1 : 0;
+		uint32_t min_need = ((ri->flag & RI_I_HASHMODE) && ri->hash_mode == 3) ? (uint32_t)(ri->e + 1) : (uint32_t)ri->e;
+		if (ri->flag & RI_I_HASHMODE) {
+			int msel = (ri->flag & RI_I_MARGINBLK) ? 2 : ((ri->flag & RI_I_MARGINSEL) ? 1 : 0);
+			if (n1 >= min_need)
+				ri_sketch_extrema_ex(0, v1, p1, t1, t->rid, 0, n1, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
+					ri->fine_min, ri->fine_max, ri->fine_range, has_scale2, 0, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, out_a);
+			if (has_scale2 && n2 >= min_need)
+				ri_sketch_extrema_ex(0, v2, p2, t2, t->rid, 0, n2, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
+					ri->fine_min, ri->fine_max, ri->fine_range, 1, 1, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, out_a);
+		} else {
+			if (n1 >= (uint32_t)ri->e)
+				ri_sketch_extrema(0, v1, p1, t1, t->rid, 0, n1, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
+					ri->fine_min, ri->fine_max, ri->fine_range, has_scale2, 0, 0, 0.0f, out_a);
+			if (has_scale2 && n2 >= (uint32_t)ri->e)
+				ri_sketch_extrema(0, v2, p2, t2, t->rid, 0, n2, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
+					ri->fine_min, ri->fine_max, ri->fine_range, 1, 1, 0, 0.0f, out_a);
+		}
+		free(v1); free(p1); free(t1);
+		free(v2); free(p2); free(t2);
+	} else {
+		float *s_values;
+		if (!(ri->flag & RI_I_NO_EVENT_DETECTION))
+			s_values = detect_events(0, t->l_sig, t->sig,
+				ri->window_length1, ri->window_length2, ri->threshold1, ri->threshold2, ri->peak_height,
+				0, 500, &s_sum, &s_std, &n_events_sum, &s_len);
+		else s_values = normalize_signal(0, t->sig, t->l_sig, &s_sum, &s_std, &n_events_sum, &s_len);
+		*len_out = (s_len > 0) ? s_len : 1;
+		short out = (ri->flag & RI_I_OUT_QUANTIZE) ? 1 : 0;
+		if (out) fprintf(stdout, "%s\n", t->name);
+		if (s_len > 0 && s_values)
+			ri_sketch(0, s_values, t->rid, 0, s_len, ri->diff, ri->w, ri->e, ri->n, ri->q, ri->n_buckets, ri->k,
+				ri->fine_min, ri->fine_max, ri->fine_range, out_a, out);
+		if (s_values) free(s_values);
+	}
+}
+
+typedef struct {
+	const pipeline_t *p;
+	ri_sig_t **sig;
+	mm128_v *outs;
+	uint32_t *rids;
+	uint32_t *lens;
+} sig_sketch_batch_t;
+
+static void worker_sketch_sig(void *data, long idx, int tid)
+{
+	(void)tid;
+	sig_sketch_batch_t *b = (sig_sketch_batch_t*)data;
+	sketch_one_sig(b->p, b->sig[idx], &b->outs[idx], &b->rids[idx], &b->lens[idx]);
+}
+
 static void *worker_sig_pipeline(void *shared, int step, void *in)
 {
 	int i;
@@ -377,7 +486,11 @@ static void *worker_sig_pipeline(void *shared, int step, void *in)
 				strcpy(sig->name, (*(s->sig[i])).name);
 				sig->l_sig = (*(s->sig[i])).l_sig;
 				sig->offset = p->sum_len;
-				p->sum_len += sig->l_sig;
+				uint64_t est_bp = (p->ri->sample_per_base > 0.0f)
+					? (uint64_t)((double)sig->l_sig / (double)p->ri->sample_per_base + 0.5)
+					: (uint64_t)sig->l_sig;
+				if (est_bp == 0 && sig->l_sig > 0) est_bp = 1;
+				p->sum_len += est_bp;
 				(*(s->sig[i])).rid = p->ri->n_seq++;
 			}
 		}else {
@@ -386,90 +499,65 @@ static void *worker_sig_pipeline(void *shared, int step, void *in)
 		return s;
     } else if (step == 1) { // step 1: compute sketch
         step_t *s = (step_t*)in;
-		s->rids = (s->n_seq > 0) ? (uint32_t*)malloc((size_t)s->n_seq * sizeof(uint32_t)) : NULL;
-		s->lens = (s->n_seq > 0) ? (uint32_t*)calloc((size_t)s->n_seq, sizeof(uint32_t)) : NULL;
-		s->n_lens = s->n_seq;
-		for (i = 0; i < s->n_seq; ++i) s->rids[i] = UINT32_MAX;
+        s->rids = (s->n_seq > 0) ? (uint32_t*)malloc((size_t)s->n_seq * sizeof(uint32_t)) : NULL;
+        s->lens = (s->n_seq > 0) ? (uint32_t*)calloc((size_t)s->n_seq, sizeof(uint32_t)) : NULL;
+        s->n_lens = s->n_seq;
+        for (i = 0; i < s->n_seq; ++i) s->rids[i] = UINT32_MAX;
 
-		for (i = 0; i < s->n_seq; ++i) {
-			ri_sig_t* t = s->sig[i];
-			if (!t) continue;
-			if (t->l_sig > 0 && t->sig && t->name){
-				uint32_t s_len = 0;
-				double s_sum = 0, s_std = 0;
-				uint32_t n_events_sum = 0;
-				float* s_values;
-				
-				if (p->ri->flag & RI_I_PERSISTENCE) {
-					float *v1 = NULL, *v2 = NULL;
-					uint32_t *p1 = NULL, *p2 = NULL, n1 = 0, n2 = 0;
-					int8_t *t1 = NULL, *t2 = NULL;
-					detect_events_persistence(0, t->l_sig, t->sig, p->ri->tv_lambda, p->ri->pers_delta, p->ri->pers_delta2,
-						&s_sum, &s_std, &n_events_sum, &v1, &p1, &t1, &n1, &v2, &p2, &t2, &n2);
-					float spb = (p->ri->sample_per_base > 0.0f) ? p->ri->sample_per_base : 1.0f;
-					int has_scale2 = (p->ri->pers_delta2 > 0.0f) ? 1 : 0;
-					for (uint32_t j = 0; j < n1; ++j) p1[j] = (uint32_t)(p1[j] / spb + 0.5f);
-					uint32_t bp_len = (uint32_t)((float)t->l_sig / spb + 0.5f);
-					s->rids[i] = t->rid;
-					s->lens[i] = (bp_len > 0) ? bp_len : 1;
-					if (n1 >= (uint32_t)p->ri->e)
-						ri_sketch_extrema(0, v1, p1, t1, t->rid, 0, n1, p->ri->diff, p->ri->w, p->ri->e, p->ri->q, p->ri->n_buckets, p->ri->k,
-							p->ri->fine_min, p->ri->fine_max, p->ri->fine_range, has_scale2, 0, 0, 0.0f, &s->a);
-					if (has_scale2 && n2 >= (uint32_t)p->ri->e) {
-						for (uint32_t j = 0; j < n2; ++j) p2[j] = (uint32_t)(p2[j] / spb + 0.5f);
-						ri_sketch_extrema(0, v2, p2, t2, t->rid, 0, n2, p->ri->diff, p->ri->w, p->ri->e, p->ri->q, p->ri->n_buckets, p->ri->k,
-							p->ri->fine_min, p->ri->fine_max, p->ri->fine_range, 1, 1, 0, 0.0f, &s->a);
-					}
-					if (v1) free(v1); if (p1) free(p1); if (t1) free(t1);
-					if (v2) free(v2); if (p2) free(p2); if (t2) free(t2);
-				} else {
-					if(!(p->ri->flag&RI_I_NO_EVENT_DETECTION))
-						s_values = detect_events(0, t->l_sig, t->sig,
-							p->ri->window_length1, p->ri->window_length2, p->ri->threshold1, p->ri->threshold2, p->ri->peak_height,
-							0, 500, &s_sum, &s_std, &n_events_sum, &s_len);
-					else s_values = normalize_signal(0, t->sig, t->l_sig, &s_sum, &s_std, &n_events_sum, &s_len);
-					
-					s->rids[i] = t->rid;
-					s->lens[i] = (s_len > 0) ? s_len : 1;
+        if (!(p->ri->flag & RI_I_OUT_QUANTIZE) && p->n_threads > 1 && s->n_seq > 1) {
+            int nt = (p->n_threads < s->n_seq) ? p->n_threads : s->n_seq;
+            mm128_v *outs = (mm128_v*)calloc((size_t)s->n_seq, sizeof(mm128_v));
+            sig_sketch_batch_t ssb = { p, s->sig, outs, s->rids, s->lens };
+            kt_for(nt, worker_sketch_sig, &ssb, (long)s->n_seq);
+            size_t tot_n = 0;
+            for (i = 0; i < s->n_seq; ++i) tot_n += outs[i].n;
+            if (tot_n > 0) {
+                rh_kv_resize(mm128_t, 0, s->a, s->a.n + tot_n);
+                for (i = 0; i < s->n_seq; ++i) {
+                    if (outs[i].n > 0) {
+                        memcpy(s->a.a + s->a.n, outs[i].a, outs[i].n * sizeof(mm128_t));
+                        s->a.n += outs[i].n;
+                    }
+                }
+            }
+            for (i = 0; i < s->n_seq; ++i) ri_kfree(0, outs[i].a);
+            free(outs);
+        } else {
+            for (i = 0; i < s->n_seq; ++i) {
+                sketch_one_sig(p, s->sig[i], &s->a, &s->rids[i], &s->lens[i]);
+            }
+        }
+        for (i = 0; i < s->n_seq; ++i) {
+            if (s->sig[i]) { free(s->sig[i]->sig); free(s->sig[i]->name); free(s->sig[i]); }
+        }
+        free(s->sig); s->sig = 0;
 
-					short out = (p->ri->flag&RI_I_OUT_QUANTIZE)?1:0;
-					if(out) fprintf(stdout, "%s\n", t->name);
-					if (s_len > 0 && s_values)
-					ri_sketch(0, s_values, t->rid, 0, s_len, p->ri->diff, p->ri->w, p->ri->e, p->ri->n, p->ri->q, p->ri->n_buckets, p->ri->k, p->ri->fine_min, p->ri->fine_max, p->ri->fine_range, &s->a, out);
-
-					if(s_values)free(s_values);
-				}
-			}
-			free(t->sig); free(t->name); free(t);
-		}
-		free(s->sig); s->sig = 0;
-		
-		if(p->ri->flag&RI_I_OUT_QUANTIZE){
-			if(s->a.a) ri_kfree(0, s->a.a);
-			free(s->rids); free(s->lens);
-			free(s); s = 0;
-		}
-		return s;
+        if (p->ri->flag & RI_I_OUT_QUANTIZE) {
+            if (s->a.a) ri_kfree(0, s->a.a);
+            free(s->rids); free(s->lens);
+            free(s); s = 0;
+        }
+        return s;
     } else if (step == 2) { // dispatch sketch to buckets
         step_t *s = (step_t*)in;
-		ri_idx_add(p->ri, s->a.n, s->a.a);
-		if (s->rids && s->lens) {
-			for (i = 0; i < s->n_lens; ++i) {
-				uint32_t rid = s->rids[i];
-				if (rid == UINT32_MAX || s->lens[i] == 0) continue;
-				if (rid >= p->sig_lens_cap) {
-					uint32_t nc = p->sig_lens_cap ? p->sig_lens_cap : 1024;
-					while (nc <= rid) nc <<= 1;
-					p->sig_lens = (uint32_t*)realloc(p->sig_lens, (size_t)nc * sizeof(uint32_t));
-					memset(p->sig_lens + p->sig_lens_cap, 0, (size_t)(nc - p->sig_lens_cap) * sizeof(uint32_t));
-					p->sig_lens_cap = nc;
-				}
-				p->sig_lens[rid] = s->lens[i];
-			}
-		}
-		free(s->rids); free(s->lens);
-		ri_kfree(0, s->a.a); free(s);
-	}
+        ri_idx_add(p->ri, s->a.n, s->a.a);
+        if (s->rids && s->lens) {
+            for (i = 0; i < s->n_lens; ++i) {
+                uint32_t rid = s->rids[i];
+                if (rid == UINT32_MAX || s->lens[i] == 0) continue;
+                if (rid >= p->sig_lens_cap) {
+                    uint32_t nc = p->sig_lens_cap ? p->sig_lens_cap : 1024;
+                    while (nc <= rid) nc <<= 1;
+                    p->sig_lens = (uint32_t*)realloc(p->sig_lens, (size_t)nc * sizeof(uint32_t));
+                    memset(p->sig_lens + p->sig_lens_cap, 0, (size_t)(nc - p->sig_lens_cap) * sizeof(uint32_t));
+                    p->sig_lens_cap = nc;
+                }
+                p->sig_lens[rid] = s->lens[i];
+            }
+        }
+        free(s->rids); free(s->lens);
+        ri_kfree(0, s->a.a); free(s);
+    }
     return 0;
 }
 
@@ -1123,7 +1211,7 @@ ri_idx_t* ri_idx_gen(mm_bseq_file_t* fp, ri_pore_t* pore, int diff, int b, int w
 	return pl.ri;
 }
 
-ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_pore_t* pore, int diff, int b, int w, int e, int n, int q, int n_buckets, int k, float fine_min, float fine_max, float fine_range, uint32_t window_length1, uint32_t window_length2, float threshold1, float threshold2, float peak_height, float tv_lambda, float pers_delta, float pers_delta2, float sample_per_base, int flag, int mini_batch_size, int n_threads, int io_n_threads, uint64_t batch_size)
+ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_pore_t* pore, int diff, int b, int w, int e, int n, int q, int n_buckets, int k, float fine_min, float fine_max, float fine_range, uint32_t window_length1, uint32_t window_length2, float threshold1, float threshold2, float peak_height, float tv_lambda, float pers_delta, float pers_delta2, float sample_per_base, int hash_mode, int tc_quant, int norm_mode, float tv_speed_scale, float tv_pivot, float speed_inv, int flag, int mini_batch_size, int n_threads, int io_n_threads, uint64_t batch_size)
 {
 	if(!(flag&RI_I_SIG_TARGET)) return 0;
 
@@ -1136,6 +1224,11 @@ ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_po
 	pl.sf = f;
 	pl.n_f = n_f;
 	pl.cur_f = *cur_f;
+	pl.n_threads = n_threads;
+	pl.norm_mode = norm_mode;
+	pl.tv_speed_scale = tv_speed_scale;
+	pl.tv_pivot = tv_pivot;
+	pl.speed_inv = speed_inv;
 	pl.ri = ri_idx_init(diff, b, w, e, n, q, n_buckets, k, fine_min, fine_max, fine_range, flag);
 
 	if(!(pl.ri->flag&RI_I_OUT_QUANTIZE)){
@@ -1156,8 +1249,12 @@ ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_po
 	pl.ri->pers_delta = pers_delta;
 	pl.ri->pers_delta2 = pers_delta2;
 	pl.ri->sample_per_base = sample_per_base;
-
-	// if(pl.ri->flag&RI_I_REV_QUERY) generate_kmers(pl.ri);
+	pl.ri->hash_mode = hash_mode;
+	pl.ri->tc_quant = tc_quant;
+	if (flag & RI_I_PERSISTENCE) {
+		pl.ri->flag |= RI_I_REFSTAT;
+		pl.ri->ref_ext_per_bp = 0.48f;
+	}
 
 	int n_steps = (pl.ri->flag&RI_I_OUT_QUANTIZE)?2:3;
 	kt_pipeline(n_threads < n_steps? n_threads : n_steps, worker_sig_pipeline, &pl, n_steps);
@@ -1189,7 +1286,7 @@ ri_idx_t* ri_idx_reader_read(ri_idx_reader_t* r, ri_pore_t* pore, int n_threads,
 	if (r->is_idx) {
 		ri = ri_idx_load(r->fp.idx);
 	} else if(r->opt.flag&RI_I_SIG_TARGET) {
-		ri = ri_idx_siggen(&(r->sfp), r->sf, &r->cur_f, r->n_f, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.window_length1, r->opt.window_length2, r->opt.threshold1, r->opt.threshold2, r->opt.peak_height, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.sample_per_base, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
+		ri = ri_idx_siggen(&(r->sfp), r->sf, &r->cur_f, r->n_f, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.window_length1, r->opt.window_length2, r->opt.threshold1, r->opt.threshold2, r->opt.peak_height, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.sample_per_base, r->opt.hash_mode, r->opt.tc_quant, r->opt.norm_mode, r->opt.tv_speed_scale, r->opt.tv_pivot, r->opt.speed_inv, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
 	} else{
 		ri = ri_idx_gen(r->fp.seq, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.hash_mode, r->opt.tc_quant, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
 	}

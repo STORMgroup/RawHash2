@@ -1040,8 +1040,9 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 			uint32_t q_len_out = (ri->flag&RI_I_SIG_TARGET)?reg->offset:(uint32_t)(read_position_scale*reg->offset);
 			uint32_t q_s_out = (ri->flag&RI_I_SIG_TARGET)?(uint32_t)chains[c_id].qs:(uint32_t)(read_position_scale*chains[c_id].qs);
 			uint32_t q_e_out = (ri->flag&RI_I_SIG_TARGET)?(uint32_t)chains[c_id].qe:(uint32_t)(read_position_scale*chains[c_id].qe);
+			if (q_s_out > q_len_out) q_s_out = q_len_out;
+			if (q_e_out > q_len_out) q_e_out = q_len_out;
 			if (q_e_out < q_s_out) q_e_out = q_s_out;
-			if (q_len_out < q_e_out) q_len_out = q_e_out;
 			uint32_t t_len_out = (ri->flag&RI_I_SIG_TARGET)?ri->sig[chains[c_id].rid].l_sig:ri->seq[chains[c_id].rid].len;
 			uint32_t t_s_out = chains[c_id].rev
 				? ((t_len_out >= (uint32_t)chains[c_id].re) ? (t_len_out - (uint32_t)chains[c_id].re) : 0)

@@ -9,7 +9,7 @@ void ri_idxopt_init(ri_idxopt_t *opt)
 	opt->b = 14;
 	opt->diff = 0; // quantized sig-diff: skip if |quant_diff| <= diff; -1 disables filtering
 	opt->mini_batch_size = 50000000;
-	opt->batch_size = 4000000000ULL;
+	opt->batch_size = 8000000000ULL;
 
 	opt->fine_min = -1.6f;
 	opt->fine_max = 1.6f;
@@ -37,6 +37,10 @@ void ri_idxopt_init(ri_idxopt_t *opt)
 	opt->pers_delta2 = 0.0f;
 	opt->hash_mode = 0;
 	opt->tc_quant = 0;
+	opt->norm_mode = 0;
+	opt->tv_speed_scale = 0.0f;
+	opt->tv_pivot = 15.0f;
+	opt->speed_inv = 0.0f;
 }
 
 void ri_mapopt_init(ri_mapopt_t *opt)

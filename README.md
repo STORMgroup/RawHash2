@@ -41,7 +41,8 @@ RawHash2 supports **POD5** (recommended, ONT default), **FAST5**, **SLOW5**, and
   2. **TV denoising + 0D persistent extrema (`--seg-method persistence`):** replaces Welch's t-test segmentation on R10.x with speed-scaled total-variation denoising and persistent peak/valley extraction, with dynamic chunk-boundary carry-over.
   3. **Peak/valley mixed-radix quantization & margin-robust reference seeding:** reference-side seed selection (`--robust-seeds`) chooses the most edge-robust seed per window, paired with query-side soft boundary-flip probing (`--probe-budget`, default `9`).
   4. **Speed-invariant coordinates & runner-up ratio decision rule:** handles both 4 kHz and 5 kHz R10.4 / R10.4.1 chemistries without per-run sampling-rate tuning (at 4 kHz, a 4,000-sample chunk spans 1.0 s instead of 0.8 s), and uses the best-vs-runner-up chain score ratio (`--runner-up-ratio`) for adaptive termination.
-* **Unified presets & tiered CLI help:** `-x r10` (default, genomes `< 500 Mb`) and `-x r10large` (genomes `>= 500 Mb`, e.g., mouse/human) share identical query parameters and differ only in `(e, w)`. Legacy R9.4 and R10 t-test presets are clearly separated under `--help-legacy`.
+* **Persistence-based Rawsamble (`r10ava`, `r10ava-fast`, `r10ava-short`):** extends v2.5 persistence extrema, robust normalization, speed-invariant bp coordinates, and multithreaded signal indexing to all-vs-all overlapping, with an `8G` base-pair default index batch size (`-I NUM`, matching `minimap2`) for both reference mapping and signal overlapping.
+* **Unified presets & tiered CLI help:** `-x r10` (default, genomes `< 500 Mb`) and `-x r10large` (genomes `>= 500 Mb`, e.g., mouse/human) for read mapping, and `-x r10ava` (universal default), `-x r10ava-fast`, and `-x r10ava-short` for Rawsamble overlapping. Legacy R9.4 and R10 t-test presets are clearly separated under `--help-legacy`.
 * **POD5 v0.3.49:** upgraded POD5 integration (shared `libpod5_format.so` default on Linux with relocatable `$ORIGIN/../lib` RPATH packaging; `POD5_STATIC=1` / `-DPOD5_STATIC=ON` optional).
 * **v2.2.1 foundation included:** CMake + standalone GNU Make builds, pure C99 core, external segmentation (`--peaks-file`, `--events-file`, `--events-pos-file`, `--moves-file`) with offset-indexed batch loading and arbitrary line length, RawAlign DTW CIGAR output, multithreaded SLOW5 I/O, beta MinKNOW gRPC streaming (`--live`), and Rawsamble (*Bioinformatics*, 2026).
 
@@ -155,7 +156,9 @@ RawHash2 v2.5 defaults to **`-x r10`** (no `-x` flag required for R10.x genomes 
 |---|---|---|
 | **`r10`** *(default)* | R10.4 / R10.4.1 genomes `< 500 Mb` (viral, bacterial, yeast, fly, plants) | `k=9, e=11, w=2`, persistence, `--probe-budget 9`, `--robust-norm` |
 | **`r10large`** *(alias: `r10fast`)* | R10.4 / R10.4.1 large genomes `>= 500 Mb` (e.g., mouse, human) | `k=9, e=13, w=4` (same query parameters as `r10`) |
-| **`r10ava` / `r10ava-sensitive` / `r10ava-viral` / `r10ava-large`** | R10.x all-vs-all overlapping (Rawsamble) | Signal-target R10 overlapping presets |
+| **`r10ava`** | R10.x all-vs-all overlapping (Rawsamble universal default) | `k=9, e=14, w=4`, persistence, `--probe-budget 3`, `--bw 2000`, `--chain-gap-scale 0.5`, `--occ-frac 0.001` |
+| **`r10ava-fast`** *(alias: `r10ava-large`)* | R10.x faster / lower-RAM overlapping for large or deep datasets | `k=9, e=13, w=4`, `--probe-budget 0`, `--min-score 30`, `--min-score2 50` |
+| **`r10ava-short`** *(alias: `r10ava-viral`)* | R10.x overlapping for short-read datasets (`< 1.5 kb`, e.g., viral amplicons) | `k=9, e=11, w=2`, `--probe-budget 3`, `--min-score 20`, `--min-score2 50`, `--min-anchors 3` |
 
 **Sensitivity / speed dial (`--probe-budget`):** Both `-x r10` and `-x r10large` default to `--probe-budget 9` (boundary-flip soft probes per query seed). Lowering toward `0` increases speed; raising to `11–13` slightly improves short-read recall at higher CPU cost.
 
@@ -270,13 +273,21 @@ Key parameters: `--threshold` (`1.5`), `--n-samples` (`5`), `--test-frequency` (
 Rawsamble builds an index directly from raw signals and finds all-vs-all overlaps without a reference genome:
 
 ```bash
-# R10.x indexing + all-vs-all overlapping
+# R10.x indexing + all-vs-all overlapping (default: -I 8G index batch size)
 rawhash2 -x r10ava -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt \
-  -d ava.ind -t 32 test/data/d4_ecoli_r1041/pod5_files/
-rawhash2 -x r10ava -t 32 ava.ind test/data/d4_ecoli_r1041/pod5_files/ > ava.paf
+  -d ava.ind -t 32 test/data/d5_scerevisiae_r1041/pod5_files/
+rawhash2 -x r10ava -t 32 ava.ind test/data/d5_scerevisiae_r1041/pod5_files/ > ava.paf
+
+# Construct unitig assembly graph directly with miniasm
+miniasm ava.paf > ava.gfa
 ```
 
-R10.x overlap presets: `r10ava`, `r10ava-sensitive`, `r10ava-viral`, `r10ava-large` (legacy R9.4 presets: `ava`, `ava-sensitive`, `ava-viral`, `ava-large`).
+R10.x overlap presets:
+* **`r10ava`** *(universal default)*: balanced accuracy and speed across low-, medium-, and high-coverage long-read and metagenomic datasets (`e=14, w=4, --probe-budget 3`).
+* **`r10ava-fast`** *(alias: `r10ava-large`)*: faster, lower-memory zero-probing overlapping (`e=13, w=4, --probe-budget 0`) for very large or ultra-deep datasets.
+* **`r10ava-short`** *(alias: `r10ava-viral`)*: denser seeds and lower chaining thresholds (`e=11, w=2, --min-score2 50, --min-anchors 3`) for datasets dominated by short reads (`< 1.5 kb`, such as viral amplicon sequencing).
+
+Legacy presets (`r10ava-ttest`, `r10ava-sensitive`, and R9.4 `ava` / `ava-sensitive` / `ava-viral` / `ava-large`) remain available under `--help-legacy`. Use `-I NUM` (default `8G`) to control the target-base index batch size (matching `minimap2`).
 
 ## Troubleshooting
 

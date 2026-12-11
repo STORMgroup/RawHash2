@@ -81,6 +81,10 @@ typedef struct ri_idxopt_s{
 	float pers_delta2;
 	int hash_mode;
 	int tc_quant;
+	int norm_mode;
+	float tv_speed_scale;
+	float tv_pivot;
+	float speed_inv;
 
 } ri_idxopt_t;
 

@@ -212,12 +212,12 @@ static void apply_r10_persistence(ri_idxopt_t *io, ri_mapopt_t *mo)
 	mo->probe_budget = 9;
 	mo->probe_margin = 0.20f;
 	mo->q_no_min = 1;
-	mo->speed_inv = 1.0f;
+	io->speed_inv = 1.0f;      mo->speed_inv = 1.0f;
 	mo->chunk_overlap = 1;
-	mo->tv_speed_scale = 1.0f;
-	mo->tv_pivot = 15.0f;
+	io->tv_speed_scale = 1.0f; mo->tv_speed_scale = 1.0f;
+	io->tv_pivot = 15.0f;      mo->tv_pivot = 15.0f;
 	mo->use_s2_ratio = 1;
-	mo->norm_mode = 1;
+	io->norm_mode = 1;         mo->norm_mode = 1;
 	mo->w_threshold = 0.65f;
 	mo->mapq_floor_c1 = 0;
 	mo->mapq_floor_c2 = 0;
@@ -227,6 +227,21 @@ static void apply_r10_persistence(ri_idxopt_t *io, ri_mapopt_t *mo)
 	mo->chain_gap_scale = 0.9f;
 	mo->min_chaining_score = 20;
 	mo->min_mapq = 2;
+}
+
+static void apply_r10ava_base(ri_idxopt_t *io, ri_mapopt_t *mo)
+{
+	apply_r10_persistence(io, mo);
+	io->flag |= RI_I_SIG_TARGET;
+	mo->flag |= RI_M_ALL_CHAINS;
+	mo->flag |= RI_M_NO_ADAPTIVE;
+	mo->pri_ratio = 0.0f;
+	mo->mid_occ_frac = 1e-3f;
+	mo->bw = 2000;
+	mo->max_target_gap_length = 2500;
+	mo->max_query_gap_length = 2500;
+	mo->chain_gap_scale = 0.5f;
+	mo->min_mapq = 5;
 }
 
 int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
@@ -274,19 +289,39 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 		io->fine_max = 1.6f;
 		io->fine_range = 0.6f;
 	} else if (strcmp(preset, "r10ava") == 0) {
-		ri_set_opt("ava", io, mo);
-		apply_r10_chemistry(io, mo);
-		apply_r10_sensitive_quant(io);
+		apply_r10ava_base(io, mo);
+		io->e = 14;
+		io->w = 4;
+		mo->probe_budget = 3;
+		mo->min_chaining_score = 40;
+		mo->min_chaining_score2 = 75;
+		mo->min_num_anchors = 5;
+	} else if (strcmp(preset, "r10ava-fast") == 0 || strcmp(preset, "r10ava-large") == 0) {
+		apply_r10ava_base(io, mo);
+		io->e = 13;
+		io->w = 4;
+		mo->probe_budget = 0;
+		mo->min_chaining_score = 30;
+		mo->min_chaining_score2 = 50;
+		mo->min_num_anchors = 5;
+	} else if (strcmp(preset, "r10ava-short") == 0 || strcmp(preset, "r10ava-viral") == 0) {
+		apply_r10ava_base(io, mo);
+		io->e = 11;
+		io->w = 2;
+		mo->probe_budget = 3;
+		mo->min_chaining_score = 20;
+		mo->min_chaining_score2 = 50;
+		mo->min_num_anchors = 3;
 	} else if (strcmp(preset, "r10ava-sensitive") == 0) {
-		ri_set_opt("ava-sensitive", io, mo);
-		apply_r10_chemistry(io, mo);
-		apply_r10_sensitive_quant(io);
-	} else if (strcmp(preset, "r10ava-viral") == 0) {
-		ri_set_opt("ava-viral", io, mo);
-		apply_r10_chemistry(io, mo);
-		apply_r10_sensitive_quant(io);
-	} else if (strcmp(preset, "r10ava-large") == 0) {
-		ri_set_opt("ava-large", io, mo);
+		apply_r10ava_base(io, mo);
+		io->e = 12;
+		io->w = 3;
+		mo->probe_budget = 3;
+		mo->min_chaining_score = 40;
+		mo->min_chaining_score2 = 75;
+		mo->min_num_anchors = 5;
+	} else if (strcmp(preset, "r10ava-ttest") == 0) {
+		ri_set_opt("ava", io, mo);
 		apply_r10_chemistry(io, mo);
 		apply_r10_sensitive_quant(io);
 
@@ -418,7 +453,7 @@ const char* ri_maptopt_dtw_mode_to_string(uint32_t dtw_border_constraint){
 
 int main(int argc, char *argv[])
 {
-	const char *opt_str = "k:d:p:e:q:w:n:o:t:K:x:hV";
+	const char *opt_str = "k:d:p:e:q:w:n:o:t:K:I:x:hV";
 	ketopt_t o = KETOPT_INIT;
 	ri_mapopt_t opt;
   	ri_idxopt_t ipt;
@@ -511,6 +546,7 @@ int main(int argc, char *argv[])
 		else if (c == 't') n_threads = atoi(o.arg);
 		else if (c == 'v') ri_verbose = atoi(o.arg);
 		else if (c == 'K') {opt.mini_batch_size = mm_parse_num(o.arg);}
+		else if (c == 'I') {int64_t bs = mm_parse_num(o.arg); if (bs > 0) ipt.batch_size = (uint64_t)bs;}
 		else if (c == 'h') { fp_help = stdout; help_mode |= 1; }
 		else if (c == 'o') {
 			if (strcmp(o.arg, "-") != 0) {
@@ -656,14 +692,14 @@ int main(int argc, char *argv[])
 		else if (c == 404) { opt.probe_budget = atoi(o.arg); } // --probe-budget
 		else if (c == 412) { ipt.hash_mode = atoi(o.arg); if (ipt.hash_mode > 0) ipt.flag |= RI_I_HASHMODE; } // --seed-encoding
 		else if (c == 415) { opt.q_no_min = 1; } // --query-all-seeds
-		else if (c == 416) { opt.speed_inv = atof(o.arg); } // --speed-invariant
+		else if (c == 416) { opt.speed_inv = atof(o.arg); ipt.speed_inv = opt.speed_inv; } // --speed-invariant
 		else if (c == 417) { ipt.tc_quant = atoi(o.arg); if (ipt.tc_quant > 0) ipt.flag |= RI_I_HASHMODE; } // --peak-valley-quant
 		else if (c == 418) { ipt.flag |= (RI_I_HASHMODE | RI_I_MARGINSEL); } // --robust-seeds
 		else if (c == 419) { opt.chunk_overlap = (uint32_t)atoi(o.arg); } // --chunk-overlap
-		else if (c == 420) { opt.tv_speed_scale = atof(o.arg); } // --tv-speed-scale
+		else if (c == 420) { opt.tv_speed_scale = atof(o.arg); ipt.tv_speed_scale = opt.tv_speed_scale; } // --tv-speed-scale
 		else if (c == 421) { opt.anchor_budget = atoi(o.arg); } // --max-chunk-anchors
 		else if (c == 422) { ipt.flag |= (RI_I_HASHMODE | RI_I_MARGINSEL | RI_I_MARGINBLK); } // --robust-seeds-block
-		else if (c == 423) { opt.tv_pivot = atof(o.arg); } // --tv-pivot
+		else if (c == 423) { opt.tv_pivot = atof(o.arg); ipt.tv_pivot = opt.tv_pivot; } // --tv-pivot
 		else if (c == 424) { opt.probe_occ_div = atoi(o.arg); } // --probe-occ-divisor
 		else if (c == 425) { opt.idf_weight = atof(o.arg); } // --idf-weight
 		else if (c == 426) { int c1=0,c2=0,c3=0,ce=-1; if (sscanf(o.arg, "%d,%d,%d,%d", &c1, &c2, &c3, &ce) >= 3) { opt.mapq_floor_c1=c1; opt.mapq_floor_c2=c2; opt.mapq_floor_c3=c3; opt.mapq_floor_end=ce; } } // --mapq-floors
@@ -675,8 +711,8 @@ int main(int argc, char *argv[])
 		else if (c == 432) { ipt.flag &= ~(RI_I_MARGINSEL | RI_I_MARGINBLK); } // --no-robust-seeds
 		else if (c == 433) { opt.q_no_min = 0; } // --no-query-all-seeds
 		else if (c == 434) { opt.use_s2_ratio = 0; } // --no-runner-up-ratio
-		else if (c == 435) { opt.norm_mode = 1; } // --robust-norm
-		else if (c == 436) { opt.norm_mode = 0; } // --no-robust-norm
+		else if (c == 435) { opt.norm_mode = 1; ipt.norm_mode = 1; } // --robust-norm
+		else if (c == 436) { opt.norm_mode = 0; ipt.norm_mode = 0; } // --no-robust-norm
 		else if (c == 'V') {puts(RH_VERSION); return 0;}
 	}
 
@@ -739,10 +775,9 @@ int main(int argc, char *argv[])
 			fprintf(fp_help, "        r10                R10.x default (viral/bacterial/medium genomes up to ~500M; e=11, w=2)\n");
 			fprintf(fp_help, "        r10large           R10.x large/mammalian genomes (e.g. human; e=13, w=4)\n");
 			fprintf(fp_help, "      Rawsamble (R10.x all-vs-all overlapping) presets:\n");
-			fprintf(fp_help, "        r10ava             R10.x all-vs-all overlapping\n");
-			fprintf(fp_help, "        r10ava-sensitive   R10.x sensitive overlapping\n");
-			fprintf(fp_help, "        r10ava-viral       R10.x viral overlapping\n");
-			fprintf(fp_help, "        r10ava-large       R10.x large-genome overlapping\n");
+			fprintf(fp_help, "        r10ava             R10.x all-vs-all overlapping (universal default; e=14, w=4)\n");
+			fprintf(fp_help, "        r10ava-fast        R10.x faster/lower-RAM overlapping for large or deep datasets (e=13, w=4, pb=0)\n");
+			fprintf(fp_help, "        r10ava-short       R10.x overlapping for short-read datasets (<1.5 kb, e.g. viral genomes; e=11, w=2)\n");
 			fprintf(fp_help, "      (See --help-legacy for R9.4, R10 t-test, and R9 Rawsamble presets.)\n");
 
 			fprintf(fp_help, "\n  Input/Output:\n");
@@ -758,6 +793,7 @@ int main(int argc, char *argv[])
 
 			fprintf(fp_help, "\n  Indexing:\n");
 			fprintf(fp_help, "    -d FILE        dump index to FILE (strongly recommended before mapping) []\n");
+			fprintf(fp_help, "    -I NUM         split index for every ~NUM input bases [8G]\n");
 			fprintf(fp_help, "    -e INT         number of extrema/events packed per seed [%d] (also applies during mapping)\n", ipt.e);
 			fprintf(fp_help, "    -w INT         reference seed-selection window size [%d]\n", ipt.w);
 			fprintf(fp_help, "    --store-sig    store reference signal in index (required for DTW alignment)\n");
@@ -910,12 +946,15 @@ int main(int argc, char *argv[])
 			fprintf(fp_help, "    -x r9faster        legacy R9.4 very large genomes (>5G; k=6, e=11, w=3, ttest)\n");
 			fprintf(fp_help, "    -x r10-ttest       legacy R10.x t-test segmentation (k=9, e=8, w=2, n_buckets=8)\n");
 			fprintf(fp_help, "    -x r10large-ttest  legacy R10.x large-genome t-test (k=9, e=8, w=2, n_buckets=12)\n");
+			fprintf(fp_help, "    -x r10ava-ttest    legacy R10.x t-test all-vs-all overlapping (Rawsamble)\n");
+			fprintf(fp_help, "    -x r10ava-sensitive R10.x sensitive overlapping (e=12, w=3, pb=3)\n");
 			fprintf(fp_help, "    -x ava             legacy R9.4 all-vs-all overlapping (Rawsamble)\n");
 			fprintf(fp_help, "    -x ava-sensitive   legacy R9.4 sensitive overlapping\n");
 			fprintf(fp_help, "    -x ava-viral       legacy R9.4 viral overlapping\n");
 			fprintf(fp_help, "    -x ava-large       legacy R9.4 large-genome overlapping (>10G)\n");
 			fprintf(fp_help, "    --r10              deprecated flag (R10 is default; ignored when an r10* preset is set)\n");
-			fprintf(fp_help, "    Preset alias: r10fast -> r10large (legacy names viral/sensitive/fast/faster now error with hints)\n");
+			fprintf(fp_help, "    Preset aliases: r10fast -> r10large, r10ava-large -> r10ava-fast, r10ava-viral -> r10ava-short\n");
+			fprintf(fp_help, "    (legacy R9 names viral/sensitive/fast/faster now error with migration hints)\n");
 
 			fprintf(fp_help, "\n  Legacy T-Test Signal Segmentation (use with -x r9*, -x r10-ttest, or --seg-method ttest):\n");
 			fprintf(fp_help, "    --seg-method ttest         switch segmentation to Welch's t-test [%s]\n", opt.seg_method == RI_SEG_TTEST ? "active" : "inactive");
