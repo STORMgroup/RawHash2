@@ -10,7 +10,7 @@
 #include "chain.h"
 
 #ifdef PROFILERH
-double ri_sorttime = 0.0;
+static __thread double ri_sorttime = 0.0;
 #endif
 
 /*
@@ -132,31 +132,6 @@ uint64_t *mg_chain_backtrack(void *km,
 	ri_sorttime += ri_realtime() - csort_t;
 	#endif
 
-	// Filling t with 0s
-	memset(t, 0, n * 4);
-
-	// TODO: Do we need to precompute this? What is its memory overhead if we do not precompute it?
-	// I will disable it for now.
-	/*
-	for (k = n_z - 1, n_v = n_u = 0; k >= 0; --k){ // precompute n_u
-		if(t[z[k].y] == 0){
-			// n_v0 is the number of anchors we included in any chain so far
-			// We keep it to calculate the number of anchors we are about to include in the current chain
-			int64_t n_v0 = n_v, end_i;
-			int32_t sc;
-			// Find the beginning of the chain for the current anchor (k). end_i is the index to that anchor in the beginning of the chain
-			end_i = mg_chain_bk_end(max_drop, z, f, p, t, k);
-			// Backtrack from the end (k) to the beginning (end_i) and make all anchors in between 'touched' (i.e., visited)
-			// n_v is the number of anchors we included in any chain so far
-			for (i = z[k].y; i != end_i; i = p[i]) ++n_v, t[i] = 1;
-			sc = i < 0? z[k].x : (int32_t)z[k].x - f[i];
-			// If the score of the chain is acceptable, and we have enough anchors in the chain, increment the number of chains (n_u)
-			if(sc >= min_sc && n_v > n_v0 && n_v - n_v0 >= min_cnt) ++n_u;
-			else n_v = n_v0;
-		}
-	}
-	KMALLOC(km, u, n_u);
-	*/
 	KMALLOC(km, u, n_z);
 	memset(t, 0, n * 4);
 	for (k = n_z - 1, n_v = n_u = 0; k >= 0; --k){ // populate u[]
@@ -225,20 +200,14 @@ static mm128_t *compact_a(void *km,
 	int64_t i, j, k;
 
 	// write the result to b[]
-	if(*_a) ri_kfree(km, *_a);
+	if(_a && *_a) { ri_kfree(km, *_a); *_a = NULL; }
 	KMALLOC(km, b, *n_v);
-	KMALLOC(km, *_a, *n_v);
-	// KMALLOC(km, c, *n_v);
+	if(_a) KMALLOC(km, *_a, *n_v);
 	for (i = 0, k = 0; i < n_u; ++i){
-		//k0 is the index to the first anchor in the current chain
-		//ni is the number of anchors in the current chain
 		int32_t k0 = k, ni = (int32_t)u[i];
-		//Copy the anchors in the current chain to b[]
-		//Note that the anchors are copied in reverse order than they are in v[] (b is anchors, v are indices to anchors)
-		//So the anchor with lowest index is at the beginning of the chain.
 		for (j = 0; j < ni; ++j){
 			b[k++] = a[v[k0 + (ni - j - 1)]];
-			(*_a)[k-1] = b[k-1];
+			if(_a) (*_a)[k-1] = b[k-1];
 		}
 	}
 	ri_kfree(km, v);
@@ -419,8 +388,7 @@ mm128_t *mg_lchain_dp(int max_dist_t,
 	if(_u) *_u = 0, *n_u_ = 0;
 	if(*n == 0 || a == 0){
 		ri_kfree(km, a);
-		if(*_a) ri_kfree(km, *_a);
-		*_a = NULL;
+		if(_a && *_a) { ri_kfree(km, *_a); *_a = NULL; }
 		return 0;
 	}
 	if(max_dist_t < bw) max_dist_t = bw;
@@ -512,7 +480,7 @@ mm128_t *mg_lchain_dp(int max_dist_t,
 	ri_kfree(km, p); ri_kfree(km, f); ri_kfree(km, t);
 	if(n_u == 0){
 		ri_kfree(km, a); ri_kfree(km, v);
-		*n = 0; if(*_a) ri_kfree(km, *_a); *_a = NULL;
+		*n = 0; if(_a && *_a) { ri_kfree(km, *_a); *_a = NULL; }
 		return 0;
 	}
 

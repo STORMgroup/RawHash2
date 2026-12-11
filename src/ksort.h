@@ -113,10 +113,12 @@ typedef const char *ksstr_t;
 				*j = tmp; \
 			} \
 	} \
-	void rs_sort_##name(rstype_t *beg, rstype_t *end, int n_bits, int s) \
+	void rs_sort_##name(rstype_t *beg, rstype_t *end, int n_bits, int s, uint64_t diff) \
 	{ \
 		rstype_t *i; \
 		int size = 1<<n_bits, m = size - 1; \
+		while (s > 0 && !((diff >> s) & (uint64_t)m)) s = s > n_bits ? s - n_bits : 0; \
+		if (!((diff >> s) & (uint64_t)m)) return; \
 		rsbucket_##name##_t *k, b[1<<RS_MAX_BITS], *be = b + size; \
 		assert(n_bits <= RS_MAX_BITS); \
 		for (k = b; k != be; ++k) k->b = k->e = beg; \
@@ -139,15 +141,22 @@ typedef const char *ksstr_t;
 		for (b->b = beg, k = b + 1; k != be; ++k) k->b = (k-1)->e; \
 		if (s) { \
 			s = s > n_bits? s - n_bits : 0; \
-			for (k = b; k != be; ++k) \
-				if (k->e - k->b > RS_MIN_SIZE) rs_sort_##name(k->b, k->e, n_bits, s); \
-				else if (k->e - k->b > 1) rs_insertsort_##name(k->b, k->e); \
+			while (s > 0 && !((diff >> s) & (uint64_t)m)) s = s > n_bits ? s - n_bits : 0; \
+			if ((diff >> s) & (uint64_t)m) { \
+				for (k = b; k != be; ++k) \
+					if (k->e - k->b > RS_MIN_SIZE) rs_sort_##name(k->b, k->e, n_bits, s, diff); \
+					else if (k->e - k->b > 1) rs_insertsort_##name(k->b, k->e); \
+			} \
 		} \
 	} \
 	void radix_sort_##name(rstype_t *beg, rstype_t *end) \
 	{ \
 		if (end - beg <= RS_MIN_SIZE) rs_insertsort_##name(beg, end); \
-		else rs_sort_##name(beg, end, RS_MAX_BITS, (sizeof_key - 1) * RS_MAX_BITS); \
+		else { \
+			uint64_t x0 = (uint64_t)rskey(*beg), diff = 0; \
+			for (rstype_t *i = beg + 1; i != end; ++i) diff |= ((uint64_t)rskey(*i) ^ x0); \
+			if (diff) rs_sort_##name(beg, end, RS_MAX_BITS, (sizeof_key - 1) * RS_MAX_BITS, diff); \
+		} \
 	}
 
 #endif

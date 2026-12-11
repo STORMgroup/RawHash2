@@ -101,15 +101,21 @@ static mm128_t *collect_seed_hits(void *km,
 		ri_seed_t *s_match = &seed_hits0[i];
 		const uint64_t *hits = s_match->cr;
 		uint32_t k;
+		uint32_t last_tid = UINT32_MAX;
+		int last_skip = 0;
 		for (k = 0; k < s_match->n; ++k) {
 			uint32_t is_self = 0, ref_pos = (uint32_t)(hits[k]>>RI_POS_SHIFT)&mask_pos;
 			mm128_t *p;
 
-			char *ref_name;
-			if(ri->flag&RI_I_SIG_TARGET) ref_name = ri->sig[hits[k]>>RI_ID_SHIFT].name;
-			else ref_name = ri->seq[hits[k]>>RI_ID_SHIFT].name;
-
-			if(is_all_vs_all != 0 && strcmp(qname, ref_name) >= 0) continue;
+			if(is_all_vs_all != 0) {
+				uint32_t tid = (uint32_t)(hits[k]>>RI_ID_SHIFT);
+				if (tid != last_tid) {
+					last_tid = tid;
+					const char *ref_name = (ri->flag&RI_I_SIG_TARGET) ? ri->sig[tid].name : ri->seq[tid].name;
+					last_skip = (strcmp(qname, ref_name) >= 0);
+				}
+				if (last_skip) continue;
+			}
 			// if (skip_seed(opt->flag, hits[k], s_match, qname, qlen, ri, &is_self)) continue;
 			p = &seed_hits[(*n_seed_pos)++];
 
@@ -446,17 +452,18 @@ void ri_map_frag(const ri_idx_t *ri,
 	//Chaining (DP or RMQ)
 	int max_gap = (opt->max_target_gap_length > opt->max_query_gap_length)?opt->max_target_gap_length:opt->max_query_gap_length;
 	float chn_pen_gap = opt->chain_gap_scale * 0.01 * (ri->e + ri->k - 1), chn_pen_skip = opt->chain_skip_scale * 0.01 * (ri->e + ri->k - 1);
+	mm128_t **prev_anc_ptr = ((opt->flag & RI_M_NO_ADAPTIVE) && !(opt->bw_long > opt->bw)) ? NULL : &(reg->prev_anchors);
 	if(!(opt->flag & RI_M_RMQ)){
 		#ifdef PROFILERH
 		double profile_chain_sort = 0.0;
 		seed_hits = mg_lchain_dp(opt->max_target_gap_length, opt->max_query_gap_length, opt->bw, opt->max_num_skips, 
 								opt->max_chain_iter, opt->min_num_anchors, opt->min_chaining_score, chn_pen_gap,
-								chn_pen_skip, &n_seed_pos, seed_hits, &(reg->prev_anchors), &(reg->n_cregs), &u, b->km, &profile_chain_sort);
+								chn_pen_skip, &n_seed_pos, seed_hits, prev_anc_ptr, &(reg->n_cregs), &u, b->km, &profile_chain_sort);
 		ri_chainsorttime += profile_chain_sort;
 		#else
 		seed_hits = mg_lchain_dp(opt->max_target_gap_length, opt->max_query_gap_length, opt->bw, opt->max_num_skips,
 								opt->max_chain_iter, opt->min_num_anchors, opt->min_chaining_score, chn_pen_gap,
-								chn_pen_skip, &n_seed_pos, seed_hits, &(reg->prev_anchors), &(reg->n_cregs), &u, b->km, NULL);
+								chn_pen_skip, &n_seed_pos, seed_hits, prev_anc_ptr, &(reg->n_cregs), &u, b->km, NULL);
 		#endif
 	}else
 		seed_hits = mg_lchain_rmq(max_gap, opt->rmq_inner_dist, opt->bw, opt->max_num_skips, opt->rmq_size_cap,
@@ -470,7 +477,7 @@ void ri_map_frag(const ri_idx_t *ri,
 	}
 
 	reg->n_prev_anchors = 0;
-	if(n_seed_pos>0)reg->n_prev_anchors = n_seed_pos;
+	if(prev_anc_ptr && n_seed_pos>0) reg->n_prev_anchors = n_seed_pos;
 	else if(reg->prev_anchors){ri_kfree(b->km, reg->prev_anchors); reg->prev_anchors = NULL;}
 
 	hash = 0;
