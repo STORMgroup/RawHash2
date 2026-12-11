@@ -1037,13 +1037,24 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 
 			reg->read_id = read_id;
 			reg->read_name = read_name;
-			reg->maps[m].read_length = (ri->flag&RI_I_SIG_TARGET)?(reg->offset):(uint32_t)(read_position_scale*chains[c_id].qe);
+			uint32_t q_len_out = (ri->flag&RI_I_SIG_TARGET)?reg->offset:(uint32_t)(read_position_scale*reg->offset);
+			uint32_t q_s_out = (ri->flag&RI_I_SIG_TARGET)?(uint32_t)chains[c_id].qs:(uint32_t)(read_position_scale*chains[c_id].qs);
+			uint32_t q_e_out = (ri->flag&RI_I_SIG_TARGET)?(uint32_t)chains[c_id].qe:(uint32_t)(read_position_scale*chains[c_id].qe);
+			if (q_e_out < q_s_out) q_e_out = q_s_out;
+			if (q_len_out < q_e_out) q_len_out = q_e_out;
+			uint32_t t_len_out = (ri->flag&RI_I_SIG_TARGET)?ri->sig[chains[c_id].rid].l_sig:ri->seq[chains[c_id].rid].len;
+			uint32_t t_s_out = chains[c_id].rev
+				? ((t_len_out >= (uint32_t)chains[c_id].re) ? (t_len_out - (uint32_t)chains[c_id].re) : 0)
+				: (uint32_t)chains[c_id].rs;
+			if (t_s_out > t_len_out) t_s_out = t_len_out;
+			uint32_t t_flen_out = (chains[c_id].re > chains[c_id].rs) ? (uint32_t)(chains[c_id].re - chains[c_id].rs) : 0;
+			if (t_flen_out > t_len_out - t_s_out) t_flen_out = t_len_out - t_s_out;
+			reg->maps[m].read_length = q_len_out;
 			reg->maps[m].ref_id = chains[c_id].rid;
-			reg->maps[m].read_start_position = (ri->flag&RI_I_SIG_TARGET)?chains[c_id].qs:(uint32_t)(read_position_scale*chains[c_id].qs);
-			reg->maps[m].read_end_position = (ri->flag&RI_I_SIG_TARGET)?chains[c_id].qe:(uint32_t)(read_position_scale*chains[c_id].qe);
-			if(ri->flag&RI_I_SIG_TARGET) reg->maps[m].fragment_start_position = chains[c_id].rev?(uint32_t)(ri->sig[chains[c_id].rid].l_sig+1-chains[c_id].re):chains[c_id].rs;
-			else reg->maps[m].fragment_start_position = chains[c_id].rev?(uint32_t)(ri->seq[chains[c_id].rid].len+1-chains[c_id].re):chains[c_id].rs;
-			reg->maps[m].fragment_length = (uint32_t)(chains[c_id].re - chains[c_id].rs + 1);
+			reg->maps[m].read_start_position = q_s_out;
+			reg->maps[m].read_end_position = q_e_out;
+			reg->maps[m].fragment_start_position = t_s_out;
+			reg->maps[m].fragment_length = t_flen_out;
 			reg->maps[m].mapq = chains[c_id].mapq;
 			reg->maps[m].rev = (chains[c_id].rev == 1)?1:0;
 			reg->maps[m].mapped = 1;
@@ -1332,21 +1343,27 @@ static void *map_worker_pipeline(void *shared,
 				if(reg0->read_name){
 					if(reg0->n_maps > 0 && (!p->su_stop || k < p->su_stop)){
 						for(uint32_t m = 0; m < reg0->n_maps; ++m){
-							if(reg0->maps[m].ref_id < ri->n_seq)
-								fprintf(stdout, "%s\t%u\t%u\t%u\t%c\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%s\n", 
-												reg0->read_name,
-												reg0->maps[m].read_length,
-												reg0->maps[m].read_start_position,
-												reg0->maps[m].read_end_position, 
-												reg0->maps[m].rev?'-':'+',
-												(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].name:ri->seq[reg0->maps[m].ref_id].name,
-												(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].l_sig:ri->seq[reg0->maps[m].ref_id].len,
-												reg0->maps[m].fragment_start_position,
-												reg0->maps[m].fragment_start_position + reg0->maps[m].fragment_length, 
-												(reg0->maps[m].read_end_position > reg0->maps[m].read_start_position) ? (reg0->maps[m].read_end_position - reg0->maps[m].read_start_position - 1) : 0, 
-												reg0->maps[m].fragment_length,
-												reg0->maps[m].mapq,
-												reg0->maps[m].tags);
+							if(reg0->maps[m].ref_id < ri->n_seq){
+								uint32_t q_span = (reg0->maps[m].read_end_position > reg0->maps[m].read_start_position)
+									? (reg0->maps[m].read_end_position - reg0->maps[m].read_start_position) : 0;
+								uint32_t t_span = reg0->maps[m].fragment_length;
+								uint32_t paf_ml = (q_span < t_span) ? q_span : t_span;
+								uint32_t paf_bl = (q_span > t_span) ? q_span : t_span;
+								fprintf(stdout, "%s\t%u\t%u\t%u\t%c\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%s\n",
+									reg0->read_name,
+									reg0->maps[m].read_length,
+									reg0->maps[m].read_start_position,
+									reg0->maps[m].read_end_position,
+									reg0->maps[m].rev?'-':'+',
+									(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].name:ri->seq[reg0->maps[m].ref_id].name,
+									(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].l_sig:ri->seq[reg0->maps[m].ref_id].len,
+									reg0->maps[m].fragment_start_position,
+									reg0->maps[m].fragment_start_position + reg0->maps[m].fragment_length,
+									paf_ml,
+									paf_bl,
+									reg0->maps[m].mapq,
+									reg0->maps[m].tags);
+							}
 							if(reg0->maps[m].tags) {free(reg0->maps[m].tags); reg0->maps[m].tags = NULL;}
 						}
 					}else{
