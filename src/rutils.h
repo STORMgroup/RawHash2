@@ -26,7 +26,11 @@ typedef struct ri_porei_s{float pore_val; unsigned int ind; unsigned int rev_ind
 typedef struct ri_pore_s{ri_porei_t* pore_inds; float* pore_vals; unsigned int n_pore_vals; short k; float max_val, min_val;} ri_pore_t;
 
 void radix_sort_128x(mm128_t *beg, mm128_t *end);
+void radix_sort_128x_km(void *km, mm128_t *beg, mm128_t *end);
+void radix_sort_128x_32_buf(mm128_t *beg, mm128_t *end, mm128_t *tmp);
 void radix_sort_64(uint64_t *beg, uint64_t *end);
+void radix_sort_64_km(void *km, uint64_t *beg, uint64_t *end);
+void radix_sort_64_hi32_km(void *km, uint64_t *beg, uint64_t *end);
 void radix_sort_64x(mm64_v *beg, mm64_v *end);
 uint32_t ks_ksmall_uint32_t(size_t n, uint32_t arr[], size_t kk);
 

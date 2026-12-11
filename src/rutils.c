@@ -209,11 +209,255 @@ void load_pore(const char* fpore, const short k, const short lev_col, ri_pore_t*
     pore->pore_inds = create_sorted_pairs(pore);
 }
 
-// #define sort_key_128x(a) ((a).x)
-KRADIX_SORT_INIT(128x, mm128_t, sort_key_128x, 8) 
-
-// #define sort_key_64(x) (x)
-KRADIX_SORT_INIT(64, uint64_t, sort_key_64, 8)
+#include "kalloc.h"
 
 KSORT_INIT_GENERIC(uint32_t)
 KSORT_INIT_GENERIC(uint64_t)
+
+static inline void rh_ins_128x(mm128_t *beg, mm128_t *end) {
+	for (mm128_t *i = beg + 1; i < end; ++i) {
+		if (i->x < (i - 1)->x) {
+			mm128_t *j, tmp = *i;
+			for (j = i; j > beg && tmp.x < (j - 1)->x; --j) *j = *(j - 1);
+			*j = tmp;
+		}
+	}
+}
+
+static void rh_qsort_128x(mm128_t *beg, mm128_t *end) {
+	mm128_t *sl[64], *sr[64];
+	int sp = 0;
+	sl[0] = beg; sr[0] = end;
+	while (sp >= 0) {
+		mm128_t *lo = sl[sp], *hi = sr[sp--];
+		while (hi - lo > 32) {
+			mm128_t *mid = lo + ((hi - lo) >> 1), *last = hi - 1, tmp;
+			if (mid->x < lo->x)   { tmp = *lo;  *lo  = *mid;  *mid  = tmp; }
+			if (last->x < lo->x)  { tmp = *lo;  *lo  = *last; *last = tmp; }
+			if (last->x < mid->x) { tmp = *mid; *mid = *last; *last = tmp; }
+			uint64_t piv = mid->x;
+			mm128_t *i = lo, *j = last;
+			for (;;) {
+				while (i->x < piv) ++i;
+				while (piv < j->x) --j;
+				if (i >= j) break;
+				tmp = *i; *i = *j; *j = tmp;
+				++i; --j;
+			}
+			if (j - lo < hi - (j + 1)) {
+				sl[++sp] = j + 1; sr[sp] = hi;
+				hi = j + 1;
+			} else {
+				sl[++sp] = lo; sr[sp] = j + 1;
+				lo = j + 1;
+			}
+		}
+		if (hi - lo > 1) rh_ins_128x(lo, hi);
+	}
+}
+
+static inline void rh_ins_64(uint64_t *beg, uint64_t *end) {
+	for (uint64_t *i = beg + 1; i < end; ++i) {
+		if (*i < *(i - 1)) {
+			uint64_t *j, tmp = *i;
+			for (j = i; j > beg && tmp < *(j - 1); --j) *j = *(j - 1);
+			*j = tmp;
+		}
+	}
+}
+
+static void rh_qsort_64(uint64_t *beg, uint64_t *end) {
+	uint64_t *sl[64], *sr[64];
+	int sp = 0;
+	sl[0] = beg; sr[0] = end;
+	while (sp >= 0) {
+		uint64_t *lo = sl[sp], *hi = sr[sp--];
+		while (hi - lo > 32) {
+			uint64_t *mid = lo + ((hi - lo) >> 1), *last = hi - 1, tmp;
+			if (*mid < *lo)   { tmp = *lo;  *lo  = *mid;  *mid  = tmp; }
+			if (*last < *lo)  { tmp = *lo;  *lo  = *last; *last = tmp; }
+			if (*last < *mid) { tmp = *mid; *mid = *last; *last = tmp; }
+			uint64_t piv = *mid;
+			uint64_t *i = lo, *j = last;
+			for (;;) {
+				while (*i < piv) ++i;
+				while (piv < *j) --j;
+				if (i >= j) break;
+				tmp = *i; *i = *j; *j = tmp;
+				++i; --j;
+			}
+			if (j - lo < hi - (j + 1)) {
+				sl[++sp] = j + 1; sr[sp] = hi;
+				hi = j + 1;
+			} else {
+				sl[++sp] = lo; sr[sp] = j + 1;
+				lo = j + 1;
+			}
+		}
+		if (hi - lo > 1) rh_ins_64(lo, hi);
+	}
+}
+
+/* Sort mm128_t by lower 32 bits of .x (identical upper 32 bits), reusing caller tmp buffer */
+void radix_sort_128x_32_buf(mm128_t *beg, mm128_t *end, mm128_t *tmp) {
+	size_t n = (size_t)(end - beg);
+	if (n <= 1) return;
+	if (n <= 48) { rh_ins_128x(beg, end); return; }
+	if (n <= 256 || !tmp) { rh_qsort_128x(beg, end); return; }
+
+	size_t h[4][256];
+	memset(h, 0, sizeof(h));
+	for (size_t i = 0; i < n; ++i) {
+		uint32_t x = (uint32_t)beg[i].x;
+		++h[0][x & 0xffU];
+		++h[1][(x >> 8) & 0xffU];
+		++h[2][(x >> 16) & 0xffU];
+		++h[3][(x >> 24) & 0xffU];
+	}
+	uint32_t x0 = (uint32_t)beg[0].x;
+	mm128_t *src = beg, *dst = tmp;
+	for (int p = 0; p < 4; ++p) {
+		int sh = p << 3;
+		if (h[p][(x0 >> sh) & 0xffU] == n) continue;
+		size_t *off = h[p], sum = 0;
+		for (int b = 0; b < 256; ++b) { size_t c = off[b]; off[b] = sum; sum += c; }
+		for (size_t i = 0; i < n; ++i)
+			dst[off[((uint32_t)src[i].x >> sh) & 0xffU]++] = src[i];
+		mm128_t *sw = src; src = dst; dst = sw;
+	}
+	if (src != beg) memcpy(beg, src, n * sizeof(mm128_t));
+}
+
+void radix_sort_128x_km(void *km, mm128_t *beg, mm128_t *end) {
+	size_t n = (size_t)(end - beg);
+	if (n <= 1) return;
+	if (n <= 48) { rh_ins_128x(beg, end); return; }
+	if (n <= 256) { rh_qsort_128x(beg, end); return; }
+
+	size_t h[8][256];
+	memset(h, 0, sizeof(h));
+	for (size_t i = 0; i < n; ++i) {
+		uint64_t x = beg[i].x;
+		++h[0][x & 0xffU];
+		++h[1][(x >> 8) & 0xffU];
+		++h[2][(x >> 16) & 0xffU];
+		++h[3][(x >> 24) & 0xffU];
+		++h[4][(x >> 32) & 0xffU];
+		++h[5][(x >> 40) & 0xffU];
+		++h[6][(x >> 48) & 0xffU];
+		++h[7][(x >> 56) & 0xffU];
+	}
+	uint64_t x0 = beg[0].x;
+	int active = 0;
+	for (int p = 0; p < 8; ++p)
+		if (h[p][(x0 >> (p << 3)) & 0xffU] != n) ++active;
+	if (active == 0) return;
+
+	mm128_t *tmp = km ? (mm128_t*)ri_kmalloc(km, n * sizeof(mm128_t))
+	                  : (mm128_t*)malloc(n * sizeof(mm128_t));
+	if (!tmp) { rh_qsort_128x(beg, end); return; }
+
+	mm128_t *src = beg, *dst = tmp;
+	for (int p = 0; p < 8; ++p) {
+		int sh = p << 3;
+		if (h[p][(x0 >> sh) & 0xffU] == n) continue;
+		size_t *off = h[p], sum = 0;
+		for (int b = 0; b < 256; ++b) { size_t c = off[b]; off[b] = sum; sum += c; }
+		for (size_t i = 0; i < n; ++i)
+			dst[off[(src[i].x >> sh) & 0xffU]++] = src[i];
+		mm128_t *sw = src; src = dst; dst = sw;
+	}
+	if (src != beg) memcpy(beg, src, n * sizeof(mm128_t));
+	if (km) ri_kfree(km, tmp); else free(tmp);
+}
+
+void radix_sort_128x(mm128_t *beg, mm128_t *end) {
+	radix_sort_128x_km(NULL, beg, end);
+}
+
+void radix_sort_64_km(void *km, uint64_t *beg, uint64_t *end) {
+	size_t n = (size_t)(end - beg);
+	if (n <= 1) return;
+	if (n <= 48) { rh_ins_64(beg, end); return; }
+	if (n <= 256) { rh_qsort_64(beg, end); return; }
+
+	size_t h[8][256];
+	memset(h, 0, sizeof(h));
+	for (size_t i = 0; i < n; ++i) {
+		uint64_t x = beg[i];
+		++h[0][x & 0xffU];
+		++h[1][(x >> 8) & 0xffU];
+		++h[2][(x >> 16) & 0xffU];
+		++h[3][(x >> 24) & 0xffU];
+		++h[4][(x >> 32) & 0xffU];
+		++h[5][(x >> 40) & 0xffU];
+		++h[6][(x >> 48) & 0xffU];
+		++h[7][(x >> 56) & 0xffU];
+	}
+	uint64_t x0 = beg[0];
+	int active = 0;
+	for (int p = 0; p < 8; ++p)
+		if (h[p][(x0 >> (p << 3)) & 0xffU] != n) ++active;
+	if (active == 0) return;
+
+	uint64_t *tmp = km ? (uint64_t*)ri_kmalloc(km, n * sizeof(uint64_t))
+	                   : (uint64_t*)malloc(n * sizeof(uint64_t));
+	if (!tmp) { rh_qsort_64(beg, end); return; }
+
+	uint64_t *src = beg, *dst = tmp;
+	for (int p = 0; p < 8; ++p) {
+		int sh = p << 3;
+		if (h[p][(x0 >> sh) & 0xffU] == n) continue;
+		size_t *off = h[p], sum = 0;
+		for (int b = 0; b < 256; ++b) { size_t c = off[b]; off[b] = sum; sum += c; }
+		for (size_t i = 0; i < n; ++i)
+			dst[off[(src[i] >> sh) & 0xffU]++] = src[i];
+		uint64_t *sw = src; src = dst; dst = sw;
+	}
+	if (src != beg) memcpy(beg, src, n * sizeof(uint64_t));
+	if (km) ri_kfree(km, tmp); else free(tmp);
+}
+
+void radix_sort_64(uint64_t *beg, uint64_t *end) {
+	radix_sort_64_km(NULL, beg, end);
+}
+
+/* Sort uint64_t by upper 32 bits only (score<<32 | idx), skipping empty high bytes */
+void radix_sort_64_hi32_km(void *km, uint64_t *beg, uint64_t *end) {
+	size_t n = (size_t)(end - beg);
+	if (n <= 1) return;
+	if (n <= 48) { rh_ins_64(beg, end); return; }
+	if (n <= 256) { rh_qsort_64(beg, end); return; }
+
+	size_t h[4][256];
+	memset(h, 0, sizeof(h));
+	for (size_t i = 0; i < n; ++i) {
+		uint32_t hi = (uint32_t)(beg[i] >> 32);
+		++h[0][hi & 0xffU];
+		++h[1][(hi >> 8) & 0xffU];
+		++h[2][(hi >> 16) & 0xffU];
+		++h[3][(hi >> 24) & 0xffU];
+	}
+	uint32_t hi0 = (uint32_t)(beg[0] >> 32);
+	int active = 0;
+	for (int p = 0; p < 4; ++p)
+		if (h[p][(hi0 >> (p << 3)) & 0xffU] != n) ++active;
+	if (active == 0) return;
+
+	uint64_t *tmp = km ? (uint64_t*)ri_kmalloc(km, n * sizeof(uint64_t))
+	                   : (uint64_t*)malloc(n * sizeof(uint64_t));
+	if (!tmp) { rh_qsort_64(beg, end); return; }
+
+	uint64_t *src = beg, *dst = tmp;
+	for (int p = 0; p < 4; ++p) {
+		int sh = (p + 4) << 3;
+		if (h[p][(hi0 >> (p << 3)) & 0xffU] == n) continue;
+		size_t *off = h[p], sum = 0;
+		for (int b = 0; b < 256; ++b) { size_t c = off[b]; off[b] = sum; sum += c; }
+		for (size_t i = 0; i < n; ++i)
+			dst[off[(src[i] >> sh) & 0xffU]++] = src[i];
+		uint64_t *sw = src; src = dst; dst = sw;
+	}
+	if (src != beg) memcpy(beg, src, n * sizeof(uint64_t));
+	if (km) ri_kfree(km, tmp); else free(tmp);
+}

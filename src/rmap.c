@@ -90,84 +90,161 @@ static mm128_t *collect_seed_hits(void *km,
 								  int32_t q_pos_shift,
 								  int anchor_budget,
 								  int probe_occ_div,
-								  float idf_weight)
-								//   int *n_seed_mini,
-								//   uint64_t **seed_mini)
+								  float idf_weight,
+								  int min_cnt)
 {
 	int i, n_seed_m;
 	ri_seed_t *seed_hits0;
 	mm128_t *seed_hits;
 	uint32_t mask_pos = (1ULL<<31)-1;
 	uint64_t mask_id_shift = (((1ULL<<RI_ID_SHIFT) - 1)<<RI_ID_SHIFT)>>RI_POS_SHIFT;
+	uint32_t n_targets = ri->n_seq;
+	int use_bucket = (!is_all_vs_all && n_targets > 0 && n_targets <= 2048);
 
 	seed_hits0 = ri_collect_matches(km, &n_seed_m, qlen, max_occ, max_max_occ, dist, ri, riv, n_seed_pos, rep_len, anchor_budget, probe_occ_div);
-	seed_hits = (mm128_t*)ri_kmalloc(km, (*n_seed_pos + reg->n_prev_anchors) * sizeof(mm128_t));
+	int64_t tot_raw = *n_seed_pos + (int64_t)reg->n_prev_anchors;
+	if (tot_raw == 0) {
+		if (seed_hits0) ri_kfree(km, seed_hits0);
+		*n_seed_pos = 0;
+		return NULL;
+	}
+
+	size_t *b_cnt = NULL;
+	uint32_t n_bkt = 0;
+	if (use_bucket) {
+		n_bkt = n_targets << 1;
+		b_cnt = (size_t*)ri_kmalloc(km, (size_t)n_bkt * sizeof(size_t));
+		memset(b_cnt, 0, (size_t)n_bkt * sizeof(size_t));
+	}
+
+	seed_hits = (mm128_t*)ri_kmalloc(km, (size_t)tot_raw * sizeof(mm128_t));
 	for (i = 0, *n_seed_pos = 0; i < n_seed_m; ++i) {
 		ri_seed_t *s_match = &seed_hits0[i];
 		const uint64_t *hits = s_match->cr;
-		uint32_t k;
+		uint32_t k, nn = s_match->n;
 		uint32_t eff_span = s_match->q_span;
-		if (idf_weight > 0.0f && s_match->n > 0) {
+		if (idf_weight > 0.0f && nn > 0) {
 			float ref_m = (max_occ > 2) ? (float)max_occ : 64.0f;
-			float u_idf = log2f(ref_m / (float)s_match->n + 1.0f) / log2f(ref_m + 1.0f);
+			float u_idf = log2f(ref_m / (float)nn + 1.0f) / log2f(ref_m + 1.0f);
 			float mult = (1.0f - idf_weight) + idf_weight * (0.15f + 1.50f * u_idf);
 			int ws = (int)((float)s_match->q_span * mult + 0.5f);
 			if (ws < 3) ws = 3;
 			if (ws > 60) ws = 60;
 			eff_span = (uint32_t)ws;
 		}
-		for (k = 0; k < s_match->n; ++k) {
-			uint32_t is_self = 0, ref_pos = (uint32_t)(hits[k]>>RI_POS_SHIFT)&mask_pos;
-			mm128_t *p;
+		int32_t qp_abs = (int32_t)(s_match->q_pos >> RI_POS_SHIFT) + (int32_t)reg->offset + q_pos_shift;
+		if (qp_abs < 0) qp_abs = 0;
+		uint64_t y_val = (uint64_t)s_match->seg_id << RI_SEED_SEG_SHIFT | (uint64_t)eff_span << RI_ID_SHIFT | (uint32_t)qp_abs;
+		if (s_match->is_tandem) y_val |= RI_SEED_TANDEM;
 
-			char *ref_name;
-			if(ri->flag&RI_I_SIG_TARGET) ref_name = ri->sig[hits[k]>>RI_ID_SHIFT].name;
-			else ref_name = ri->seq[hits[k]>>RI_ID_SHIFT].name;
-
-			if(is_all_vs_all != 0 && strcmp(qname, ref_name) >= 0) continue;
-			// if (skip_seed(opt->flag, hits[k], s_match, qname, qlen, ri, &is_self)) continue;
-			p = &seed_hits[(*n_seed_pos)++];
-
-			p->x = (hits[k]&mask_id_shift) | ref_pos;
-			if(hits[k]&1) p->x |= 1ULL<<63; // reverse reference strand
-			
-			// if(ri->flag&RI_I_REV_QUERY && s_match->q_pos&1 == 1){
-			// 	int32_t rlen;
-			// 	if(ri->flag&RI_I_REV_QUERY) rlen = ri->sig[hits[k]>>32].l_sig;
-			// 	else rlen = ri->seq[hits[k]>>32].len;
-
-			// 	p->x = 1ULL<<63 | (hits[k]&mask_id_shift) | (rlen - (ref_pos + 1 - s_match->q_span) - 1);
-			// 	p->y = (uint64_t)s_match->seg_id << RI_SEED_SEG_SHIFT | (uint64_t)s_match->q_span << RI_ID_SHIFT | (uint32_t)((s_match->q_pos>>RI_POS_SHIFT)+reg->offset);
-			// }else{
-				int32_t qp_abs = (int32_t)(s_match->q_pos>>RI_POS_SHIFT) + (int32_t)reg->offset + q_pos_shift;
-				if (qp_abs < 0) qp_abs = 0;
-				p->y = (uint64_t)s_match->seg_id << RI_SEED_SEG_SHIFT | (uint64_t)eff_span << RI_ID_SHIFT | (uint32_t)qp_abs;
-			// }
-
-			if (s_match->is_tandem) p->y |= RI_SEED_TANDEM;
-			if (is_self) p->y |= RI_SEED_SELF;
+		uint32_t last_tid = UINT32_MAX;
+		int last_skip = 0;
+		for (k = 0; k < nn; ++k) {
+			uint64_t hk = hits[k];
+			uint32_t tid = (uint32_t)(hk >> RI_ID_SHIFT);
+			if (is_all_vs_all) {
+				if (tid != last_tid) {
+					last_tid = tid;
+					const char *rn = (ri->flag & RI_I_SIG_TARGET) ? ri->sig[tid].name : ri->seq[tid].name;
+					last_skip = (strcmp(qname, rn) >= 0);
+				}
+				if (last_skip) continue;
+			}
+			uint32_t ref_pos = (uint32_t)(hk >> RI_POS_SHIFT) & mask_pos;
+			uint32_t st = (uint32_t)(hk & 1ULL);
+			mm128_t *p = &seed_hits[(*n_seed_pos)++];
+			p->x = (hk & mask_id_shift) | ref_pos | ((uint64_t)st << 63);
+			p->y = y_val;
+			if (use_bucket) ++b_cnt[(st ? n_targets : 0U) + tid];
 		}
 	}
-	if(seed_hits0){ri_kfree(km, seed_hits0); seed_hits0 = NULL;}
+	if (seed_hits0) { ri_kfree(km, seed_hits0); seed_hits0 = NULL; }
 
-	//memcpy reg->prev_anchors to seed_hits starting from index *n_seed_pos
-	if(reg->n_prev_anchors > 0){
+	if (reg->n_prev_anchors > 0) {
 		memcpy(seed_hits + *n_seed_pos, reg->prev_anchors, reg->n_prev_anchors * sizeof(mm128_t));
+		if (use_bucket) {
+			for (uint32_t k = 0; k < reg->n_prev_anchors; ++k) {
+				uint64_t px = reg->prev_anchors[k].x;
+				uint32_t st = (uint32_t)(px >> 63);
+				uint32_t tid = (uint32_t)((px >> RI_ID_SHIFT) & 0x7FFFFFFFULL);
+				++b_cnt[(st ? n_targets : 0U) + tid];
+			}
+		}
 		*n_seed_pos += reg->n_prev_anchors;
-		if(reg->prev_anchors) {ri_kfree(km, reg->prev_anchors); reg->prev_anchors = NULL;}
+		if (reg->prev_anchors) { ri_kfree(km, reg->prev_anchors); reg->prev_anchors = NULL; }
 		reg->n_prev_anchors = 0;
 	}
 
 	#ifdef PROFILERH
 	double ssort_t = ri_realtime();
 	#endif
-	radix_sort_128x(seed_hits, seed_hits + *n_seed_pos);
+	if (use_bucket && *n_seed_pos > 256) {
+		size_t *b_off = (size_t*)ri_kmalloc(km, (size_t)(n_bkt + 1) * sizeof(size_t));
+		size_t sum = 0;
+		for (uint32_t b = 0; b < n_bkt; ++b) {
+			size_t c = b_cnt[b];
+			if (min_cnt >= 2 && c < (size_t)min_cnt) { b_off[b] = sum; b_cnt[b] = 0; continue; }
+			b_off[b] = sum;
+			sum += c;
+		}
+		b_off[n_bkt] = sum;
+		if (sum == 0) {
+			*n_seed_pos = 0;
+			ri_kfree(km, b_off);
+			ri_kfree(km, b_cnt);
+		} else {
+			mm128_t *dst = (mm128_t*)ri_kmalloc(km, sum * sizeof(mm128_t));
+			size_t *cur = (size_t*)ri_kmalloc(km, (size_t)n_bkt * sizeof(size_t));
+			memcpy(cur, b_off, (size_t)n_bkt * sizeof(size_t));
+			for (int64_t r = 0; r < *n_seed_pos; ++r) {
+				uint64_t x = seed_hits[r].x;
+				uint32_t bi = ((x >> 63) ? n_targets : 0U) + (uint32_t)((x >> RI_ID_SHIFT) & 0x7FFFFFFFULL);
+				if (b_cnt[bi] == 0) continue;
+				dst[cur[bi]++] = seed_hits[r];
+			}
+			ri_kfree(km, cur);
+			/* Reuse seed_hits as scratch buffer for per-bucket 31-bit LSD sort */
+			for (uint32_t b = 0; b < n_bkt; ++b) {
+				size_t cnt = b_off[b + 1] - b_off[b];
+				if (cnt > 1) radix_sort_128x_32_buf(dst + b_off[b], dst + b_off[b + 1], seed_hits);
+			}
+			ri_kfree(km, seed_hits);
+			ri_kfree(km, b_off);
+			ri_kfree(km, b_cnt);
+			seed_hits = dst;
+			*n_seed_pos = (int64_t)sum;
+		}
+	} else {
+		if (b_cnt) ri_kfree(km, b_cnt);
+		radix_sort_128x_km(km, seed_hits, seed_hits + *n_seed_pos);
+	}
 	if (*n_seed_pos > 1 && dedup) {
-		int64_t w = 1;
-		for (int64_t r = 1; r < *n_seed_pos; ++r) {
-			if (seed_hits[r].x == seed_hits[w - 1].x && (uint32_t)seed_hits[r].y == (uint32_t)seed_hits[w - 1].y)
-				continue;
-			seed_hits[w++] = seed_hits[r];
+		/* Canonicalize equal-.x runs by (uint32_t)q_pos before deduplicating adjacent (x, q_pos) */
+		int64_t w = 0, r = 0, n_sp = *n_seed_pos;
+		while (r < n_sp) {
+			int64_t r2 = r + 1;
+			uint64_t rx = seed_hits[r].x;
+			while (r2 < n_sp && seed_hits[r2].x == rx) ++r2;
+			if (r2 - r == 1) {
+				seed_hits[w++] = seed_hits[r];
+			} else {
+				for (int64_t a = r + 1; a < r2; ++a) {
+					mm128_t tmp = seed_hits[a];
+					uint32_t qtmp = (uint32_t)tmp.y;
+					int64_t b = a;
+					while (b > r && qtmp < (uint32_t)seed_hits[b - 1].y) {
+						seed_hits[b] = seed_hits[b - 1];
+						--b;
+					}
+					seed_hits[b] = tmp;
+				}
+				seed_hits[w++] = seed_hits[r];
+				for (int64_t a = r + 1; a < r2; ++a) {
+					if ((uint32_t)seed_hits[a].y != (uint32_t)seed_hits[w - 1].y)
+						seed_hits[w++] = seed_hits[a];
+				}
+			}
+			r = r2;
 		}
 		*n_seed_pos = w;
 	}
@@ -671,7 +748,7 @@ void ri_map_frag(const ri_idx_t *ri,
 	// uint64_t *seed_mini;
 
 	//Seeding
-	seed_hits = collect_seed_hits(b->km, (opt->flag&RI_M_ALL_CHAINS)?1:0, opt->mid_occ, opt->max_max_occ, opt->occ_dist, ri, qname, reg, &riv, n_events, &n_seed_pos, &rep_len, (ri->flag & RI_I_PERSISTENCE) || opt->probe_budget > 0, q_pos_shift, opt->anchor_budget, opt->probe_occ_div, opt->idf_weight);
+	seed_hits = collect_seed_hits(b->km, (opt->flag&RI_M_ALL_CHAINS)?1:0, opt->mid_occ, opt->max_max_occ, opt->occ_dist, ri, qname, reg, &riv, n_events, &n_seed_pos, &rep_len, (ri->flag & RI_I_PERSISTENCE) || opt->probe_budget > 0, q_pos_shift, opt->anchor_budget, opt->probe_occ_div, opt->idf_weight, opt->min_num_anchors);
 	uint32_t n_seeds_generated = (uint32_t)riv.n; /* save before free for debug output */
 	if(riv.a){ri_kfree(b->km, riv.a); riv.a = NULL; riv.n = riv.m = 0;}
 	// ri_kfree(b->km, seed_mini);
@@ -687,17 +764,18 @@ void ri_map_frag(const ri_idx_t *ri,
 	//Chaining (DP or RMQ)
 	int max_gap = (opt->max_target_gap_length > opt->max_query_gap_length)?opt->max_target_gap_length:opt->max_query_gap_length;
 	float chn_pen_gap = opt->chain_gap_scale * 0.01 * (ri->e + ri->k - 1), chn_pen_skip = opt->chain_skip_scale * 0.01 * (ri->e + ri->k - 1);
+	mm128_t **prev_anc_ptr = ((opt->flag & RI_M_NO_ADAPTIVE) && !(opt->bw_long > opt->bw)) ? NULL : &(reg->prev_anchors);
 	if(!(opt->flag & RI_M_RMQ)){
 		#ifdef PROFILERH
 		double profile_chain_sort = 0.0;
 		seed_hits = mg_lchain_dp(opt->max_target_gap_length, opt->max_query_gap_length, opt->bw, opt->max_num_skips, 
 								opt->max_chain_iter, opt->min_num_anchors, opt->min_chaining_score, chn_pen_gap,
-								chn_pen_skip, &n_seed_pos, seed_hits, &(reg->prev_anchors), &(reg->n_cregs), &u, b->km, &profile_chain_sort);
+								chn_pen_skip, &n_seed_pos, seed_hits, prev_anc_ptr, &(reg->n_cregs), &u, b->km, &profile_chain_sort);
 		ri_chainsorttime += profile_chain_sort;
 		#else
 		seed_hits = mg_lchain_dp(opt->max_target_gap_length, opt->max_query_gap_length, opt->bw, opt->max_num_skips,
 								opt->max_chain_iter, opt->min_num_anchors, opt->min_chaining_score, chn_pen_gap,
-								chn_pen_skip, &n_seed_pos, seed_hits, &(reg->prev_anchors), &(reg->n_cregs), &u, b->km, NULL);
+								chn_pen_skip, &n_seed_pos, seed_hits, prev_anc_ptr, &(reg->n_cregs), &u, b->km, NULL);
 		#endif
 	}else
 		seed_hits = mg_lchain_rmq(max_gap, opt->rmq_inner_dist, opt->bw, opt->max_num_skips, opt->rmq_size_cap,
@@ -711,7 +789,7 @@ void ri_map_frag(const ri_idx_t *ri,
 	}
 
 	reg->n_prev_anchors = 0;
-	if(n_seed_pos>0)reg->n_prev_anchors = n_seed_pos;
+	if(prev_anc_ptr && n_seed_pos>0) reg->n_prev_anchors = n_seed_pos;
 	else if(reg->prev_anchors){ri_kfree(b->km, reg->prev_anchors); reg->prev_anchors = NULL;}
 
 	hash = 0;
