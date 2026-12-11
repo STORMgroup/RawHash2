@@ -22,7 +22,6 @@ static inline void mm_cal_fuzzy_len(mm_reg1_t *r,
 		int ql = (int32_t)a[i].y - (int32_t)a[i-1].y;
 		r->blen += tl > ql? tl : ql;
 		r->mlen += tl > span && ql > span? span : tl < ql? tl : ql;
-		r->mlen += tl < ql? tl : ql;
 	}
 
 	// r->mlen = r->blen;

@@ -39,6 +39,8 @@ typedef struct {
 	int n_f, cur_f; //number of files, index of the current file (in sf)
 	ri_sig_file_t *sfp; //pointer to the current fast5 file
 	char **sf; //fast5 file names (multi if directory is given, single if single file is given)
+	uint32_t *sig_lens;
+	uint32_t sig_lens_cap;
 } pipeline_t;
 
 typedef struct {
@@ -46,6 +48,9 @@ typedef struct {
 	mm_bseq1_t* seq;
 	ri_sig_t** sig;
 	mm128_v a;
+	uint32_t *rids;
+	uint32_t *lens;
+	int n_lens;
 } step_t;
 
 void ri_idx_stat(const ri_idx_t *ri)
@@ -321,10 +326,15 @@ static void *worker_sig_pipeline(void *shared, int step, void *in)
 		return s;
     } else if (step == 1) { // step 1: compute sketch
         step_t *s = (step_t*)in;
+		s->rids = (s->n_seq > 0) ? (uint32_t*)malloc((size_t)s->n_seq * sizeof(uint32_t)) : NULL;
+		s->lens = (s->n_seq > 0) ? (uint32_t*)calloc((size_t)s->n_seq, sizeof(uint32_t)) : NULL;
+		s->n_lens = s->n_seq;
+		for (i = 0; i < s->n_seq; ++i) s->rids[i] = UINT32_MAX;
+
 		for (i = 0; i < s->n_seq; ++i) {
 			ri_sig_t* t = s->sig[i];
 			if (!t) continue;
-			if (t->l_sig > 0 && t->sig){
+			if (t->l_sig > 0 && t->sig && t->name){
 				uint32_t s_len = 0;
 				double s_sum = 0, s_std = 0;
 				uint32_t n_events_sum = 0;
@@ -336,6 +346,9 @@ static void *worker_sig_pipeline(void *shared, int step, void *in)
 						0, 500, &s_sum, &s_std, &n_events_sum, &s_len);
 				else s_values = normalize_signal(0, t->sig, t->l_sig, &s_sum, &s_std, &n_events_sum, &s_len);
 				
+				s->rids[i] = t->rid;
+				s->lens[i] = (s_len > 0) ? s_len : 1;
+
 				short out = (p->ri->flag&RI_I_OUT_QUANTIZE)?1:0;
 				if(out) fprintf(stdout, "%s\n", t->name);
 				if (s_len > 0 && s_values)
@@ -349,12 +362,28 @@ static void *worker_sig_pipeline(void *shared, int step, void *in)
 		
 		if(p->ri->flag&RI_I_OUT_QUANTIZE){
 			if(s->a.a) ri_kfree(0, s->a.a);
+			free(s->rids); free(s->lens);
 			free(s); s = 0;
 		}
 		return s;
     } else if (step == 2) { // dispatch sketch to buckets
         step_t *s = (step_t*)in;
 		ri_idx_add(p->ri, s->a.n, s->a.a);
+		if (s->rids && s->lens) {
+			for (i = 0; i < s->n_lens; ++i) {
+				uint32_t rid = s->rids[i];
+				if (rid == UINT32_MAX || s->lens[i] == 0) continue;
+				if (rid >= p->sig_lens_cap) {
+					uint32_t nc = p->sig_lens_cap ? p->sig_lens_cap : 1024;
+					while (nc <= rid) nc <<= 1;
+					p->sig_lens = (uint32_t*)realloc(p->sig_lens, (size_t)nc * sizeof(uint32_t));
+					memset(p->sig_lens + p->sig_lens_cap, 0, (size_t)(nc - p->sig_lens_cap) * sizeof(uint32_t));
+					p->sig_lens_cap = nc;
+				}
+				p->sig_lens[rid] = s->lens[i];
+			}
+		}
+		free(s->rids); free(s->lens);
 		ri_kfree(0, s->a.a); free(s);
 	}
     return 0;
@@ -1005,6 +1034,18 @@ ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_po
 
 	int n_steps = (pl.ri->flag&RI_I_OUT_QUANTIZE)?2:3;
 	kt_pipeline(n_threads < n_steps? n_threads : n_steps, worker_sig_pipeline, &pl, n_steps);
+
+	if (pl.sig_lens) {
+		uint64_t off = 0;
+		for (uint32_t i = 0; i < pl.ri->n_seq; ++i) {
+			if (i < pl.sig_lens_cap && pl.sig_lens[i] > 0)
+				pl.ri->sig[i].l_sig = pl.sig_lens[i];
+			pl.ri->sig[i].offset = off;
+			off += pl.ri->sig[i].l_sig;
+		}
+		free(pl.sig_lens);
+		pl.sig_lens = NULL;
+	}
 
 	*fp = pl.sfp;
 	*cur_f = pl.cur_f;
