@@ -330,7 +330,7 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 		mo->chain_gap_scale = 1.2f; mo->chain_skip_scale = 0.3f;
 
 		io->w = 0;
-		io->diff = 0.45f;
+		io->diff = 0;
 		mo->min_chaining_score = 20;
 		mo->min_chaining_score2 = 30;
 		mo->min_num_anchors = 5;
@@ -347,7 +347,7 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 	} else if (strcmp(preset, "ava") == 0) {
 		//default
 		io->w = 3;
-		io->diff = 0.45f;
+		io->diff = 0;
 		mo->min_chaining_score = 40;
 		mo->min_chaining_score2 = 75;
 		mo->min_num_anchors = 5;
@@ -366,7 +366,7 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 	} else if (strcmp(preset, "ava-sensitive") == 0) {
 		//default
 		io->w = 0;
-		io->diff = 0.45f;
+		io->diff = 0;
 		mo->min_chaining_score = 75;
 		mo->min_chaining_score2 = 100;
 		mo->min_num_anchors = 5;
@@ -386,7 +386,7 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 		mo->chain_gap_scale = 0.6f;
 
 		io->w = 5;
-		io->diff = 0.45f;
+		io->diff = 0;
 		mo->min_chaining_score = 20;
 		mo->min_chaining_score2 = 50;
 		mo->min_num_anchors = 2;

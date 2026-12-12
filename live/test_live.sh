@@ -19,7 +19,7 @@
 #   bash test_live.sh
 #
 # Environment variables:
-#   ICARUST_DIR    Path to Icarust repo (default: ../../Icarust relative to this script)
+#   ICARUST_DIR    Path to Icarust repo (default: ../Icarust relative to repo root)
 #   LIVE_DURATION  Seconds to run (default: 30)
 #   CHANNELS       Number of channels to monitor (default: 10)
 #
@@ -29,7 +29,7 @@ set -e
 
 # Navigate to RawHash2 root
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-RAWHASH2_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
+RAWHASH2_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$RAWHASH2_ROOT"
 echo "[Setup] Working directory: $RAWHASH2_ROOT"
 
@@ -47,8 +47,12 @@ mkdir -p "$WORK_DIR"
 
 # Detect platform and set environment
 if [[ "$OSTYPE" == "darwin"* ]]; then
-    export HDF5_DIR=$(brew --prefix hdf5@1.10)
-    echo "[Platform] macOS detected (HDF5_DIR=$HDF5_DIR)"
+    if command -v brew &>/dev/null && brew --prefix hdf5@1.10 &>/dev/null; then
+        export HDF5_DIR="$(brew --prefix hdf5@1.10)"
+        echo "[Platform] macOS detected (HDF5_DIR=$HDF5_DIR)"
+    else
+        echo "[Platform] macOS detected"
+    fi
 else
     # Activate conda environment if available
     if command -v conda &>/dev/null; then
@@ -201,7 +205,7 @@ echo ""
 
 # Use --live-duration for timeout (works on both macOS and Linux)
 # Icarust uses TLS, so we need --live-tls with the CA cert
-bin/rawhash2 --live \
+bin/rawhash2 -x sensitive --r10 --live \
     --live-port 10001 \
     --live-tls \
     --live-tls-cert "$ICARUST_CA" \

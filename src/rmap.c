@@ -835,7 +835,7 @@ void ri_map_frag(const ri_idx_t *ri,
 	/* --debug-read: print per-chunk event/seed/chain diagnostics */
 	if (opt->debug_read && qname && strcmp(qname, opt->debug_read) == 0) {
 		fprintf(stderr, "DEBUG_READ\t%s\tchunk_offset=%u\tn_events=%u\tn_seeds=%u\tn_seed_hits=%ld\tn_chains=%d\n",
-			qname, reg->offset, n_events_before_sketch, n_seeds_generated, n_seed_pos, reg->n_cregs);
+			qname, reg->offset, n_events_before_sketch, n_seeds_generated, (long)n_seed_pos, reg->n_cregs);
 		for (int di = 0; di < reg->n_cregs; ++di) {
 			fprintf(stderr, "  chain[%d]\trid=%d\t%c\trs=%d\tre=%d\tscore=%d\tcnt=%d\tmapq=%d",
 				di, reg->creg[di].rid, "+-"[reg->creg[di].rev],

@@ -1,3 +1,6 @@
+#if !defined(__cplusplus) && !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "rsig.h"
 #include "rh_kvec.h"
 #include <math.h>

@@ -178,8 +178,9 @@ static void output_paf(const ri_idx_t *idx, ri_reg1_t *reg)
 				        reg->maps[m].fragment_start_position,
 				        reg->maps[m].fragment_start_position
 				            + reg->maps[m].fragment_length,
-				        reg->maps[m].read_end_position
-				            - reg->maps[m].read_start_position - 1,
+				        (reg->maps[m].read_end_position > reg->maps[m].read_start_position)
+				            ? (reg->maps[m].read_end_position - reg->maps[m].read_start_position - 1)
+				            : 0,
 				        reg->maps[m].fragment_length,
 				        reg->maps[m].mapq,
 				        reg->maps[m].tags ? reg->maps[m].tags : "");
@@ -189,7 +190,7 @@ static void output_paf(const ri_idx_t *idx, ri_reg1_t *reg)
 				reg->maps[m].tags = NULL;
 			}
 		}
-	} else {
+	} else if (reg->maps) {
 		/* Unmapped read */
 		fprintf(stdout, "%s\t%u\t*\t*\t*\t*\t*\t*\t*\t*\t*\t%u\t%s\n",
 		        reg->read_name,
@@ -292,9 +293,14 @@ public:
 			}
 			fseek(fp, 0, SEEK_END);
 			long len = ftell(fp);
+			if (len <= 0) {
+				fprintf(stderr, "[E::%s] Empty or unreadable TLS certificate\n", __func__);
+				fclose(fp);
+				return false;
+			}
 			fseek(fp, 0, SEEK_SET);
-			std::string cert(len, '\0');
-			if ((long)fread(&cert[0], 1, len, fp) != len) {
+			std::string cert((size_t)len, '\0');
+			if ((long)fread(&cert[0], 1, (size_t)len, fp) != len) {
 				fprintf(stderr, "[E::%s] Failed to read TLS certificate\n", __func__);
 				fclose(fp);
 				return false;
@@ -303,10 +309,15 @@ public:
 
 			grpc::SslCredentialsOptions ssl_opts;
 			ssl_opts.pem_root_certs = cert;
-			channel_ = grpc::CreateChannel(target, grpc::SslCredentials(ssl_opts));
+			grpc::ChannelArguments ch_args;
+			ch_args.SetMaxReceiveMessageSize(256 * 1024 * 1024);
+			channel_ = grpc::CreateCustomChannel(target, grpc::SslCredentials(ssl_opts), ch_args);
 		} else {
-			channel_ = grpc::CreateChannel(target,
-			                               grpc::InsecureChannelCredentials());
+			grpc::ChannelArguments ch_args;
+			ch_args.SetMaxReceiveMessageSize(256 * 1024 * 1024);
+			channel_ = grpc::CreateCustomChannel(target,
+			                                     grpc::InsecureChannelCredentials(),
+			                                     ch_args);
 		}
 
 		fprintf(stderr, "[M::%s] Connecting to %s ...\n", __func__, target.c_str());
@@ -456,6 +467,12 @@ extern "C" int ri_map_live(const ri_idx_t *idx,
                            const ri_live_opt_t *live_opt,
                            int n_threads)
 {
+	if (live_opt->last_channel < live_opt->first_channel) {
+		fprintf(stderr, "[E::%s] Invalid channel range: first=%u > last=%u\n",
+		        __func__, live_opt->first_channel, live_opt->last_channel);
+		return -1;
+	}
+
 	/* Connect to MinKNOW/Icarust */
 	MinKNOWClient client(live_opt);
 	if (!client.connect()) return -1;
@@ -550,10 +567,12 @@ extern "C" int ri_map_live(const ri_idx_t *idx,
 					                ch->total_samples, c_count,
 					                opt->chunk_size, mapping_time);
 					output_paf(idx, ch->reg);
+					int is_mapped = (ch->reg->n_maps > 0 && ch->reg->maps && ch->reg->maps[0].mapped)
+					                    ? (int)ch->reg->n_maps : 0;
 					ri_live_send_decision(client.get_stream(),
 					                      ch->channel_id, ch->read_id,
-					                      ch->reg->n_maps);
-					if (ch->reg->n_maps > 0 && ch->reg->maps[0].mapped)
+					                      is_mapped);
+					if (is_mapped)
 						total_reads_mapped++;
 					else
 						total_reads_unmapped++;
@@ -669,9 +688,11 @@ extern "C" int ri_map_live(const ri_idx_t *idx,
 				                ch->total_samples, c_count,
 				                opt->chunk_size, mapping_time);
 				output_paf(idx, ch->reg);
+				int is_mapped = (ch->reg->n_maps > 0 && ch->reg->maps && ch->reg->maps[0].mapped)
+				                    ? (int)ch->reg->n_maps : 0;
 				ri_live_send_decision(client.get_stream(),
 				                      ch->channel_id, ch->read_id,
-				                      ch->reg->n_maps);
+				                      is_mapped);
 				ch->mapping_done = 1;
 				total_reads_mapped++;
 
@@ -688,11 +709,13 @@ extern "C" int ri_map_live(const ri_idx_t *idx,
 				                ch->total_samples, c_count,
 				                opt->chunk_size, mapping_time);
 				output_paf(idx, ch->reg);
+				int is_mapped = (ch->reg->n_maps > 0 && ch->reg->maps && ch->reg->maps[0].mapped)
+				                    ? (int)ch->reg->n_maps : 0;
 				ri_live_send_decision(client.get_stream(),
 				                      ch->channel_id, ch->read_id,
-				                      ch->reg->n_maps);
+				                      is_mapped);
 				ch->mapping_done = 1;
-				if (ch->reg->n_maps > 0 && ch->reg->maps[0].mapped)
+				if (is_mapped)
 					total_reads_mapped++;
 				else
 					total_reads_unmapped++;
