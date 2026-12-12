@@ -1161,6 +1161,7 @@ void ri_map_cleanup(ri_reg1_t *reg, ri_tbuf_t *b)
 	if(reg->events){ri_kfree(b->km, reg->events); reg->events = NULL; reg->offset = 0;}
 	if(reg->tail_sig){free(reg->tail_sig); reg->tail_sig = NULL; reg->tail_len = 0; reg->tail_cap = 0;}
 	reg->n_chunks_proc = 0; reg->n_norm_resets = 0; reg->n_stall_chunks = 0; reg->last_uniq_ratio = 0.0f;
+	reg->cum_samples = 0; reg->cum_extrema = 0;
 
 	if (b->km) {
 		ri_km_stat_t kmst;

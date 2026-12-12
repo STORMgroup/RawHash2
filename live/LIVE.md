@@ -448,7 +448,7 @@ bash rh2_eval/live_validation/setup_env.sh
 bash rh2_eval/live_validation/run_live_validation.sh d1
 ```
 
-This runs 4 configurations for dataset d1 (SARS-CoV-2, R9.4):
+This runs 4 configurations for dataset d1 (SARS-CoV-2, R10.4.1):
 
 | Config | Signal mode | pA filter | Purpose |
 |--------|-------------|-----------|---------|

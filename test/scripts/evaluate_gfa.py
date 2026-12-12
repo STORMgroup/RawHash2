@@ -27,17 +27,26 @@ direction d in {+1, -1}:
        min(alpha * delta_utg_bp + tol, sum(L_unmapped_bp) + tol).
      - Any mapped-elsewhere intermediate read: no large gap jump allowed
        (gap <= tol), so real local misjoins/chimeras break contiguity.
-  6. Span splitting, breakpoints, and circular mode:
+  6. Consensus split-read SV traversal & circular origin wraparound:
+     - Same-chromosome, same-strand, query-adjacent split alignments spanning a
+       reference deletion supported by >= --min-sv-support (default 3) independent
+       reads in the truth PAF are merged into composite deletion-spanning placements
+       so genuine sample-vs-reference deletions do not fragment collinear unitigs
+       (isolated single-read chimeras are never merged).
+     - With --circular, query-adjacent alignments wrapping across origin 0 are also
+       merged and coordinates are rotated modulo contig length tlen.
+  7. Span splitting and stateful Viterbi breakpoint counting:
      - Maximal coherent genomic spans split on any gap > tol or any skipped
-       mapped-elsewhere read between consecutive chain nodes.
-     - Breakpoints (bp) count consecutive mapped-read pairs along a unitig that
-       fail local collinearity/strand/gap/distance consistency.
-     - --circular (opt-in for circular bacterial chromosomes) rotates coordinates
-       modulo contig length tlen to prevent artificial breaks at origin 0.
+       mapped-elsewhere read between consecutive chain nodes; confirmed deletions
+       traversed by a span are subtracted from span length and reference coverage.
+     - Breakpoints (bp) compute the exact minimum number of locus/strand/distance
+       breaks across consecutive mapped reads in a unitig when each read commits to
+       a single placement (catching repeat-mediated fold-backs and translocations).
 
 Scope notes (reported explicitly):
   - Truth PAF keeps primary + secondary alignments >= 500 bp (and >= 0.3 * max_bl
-    when max_bl >= 1000); MAPQ is unused so repeats may match any valid copy.
+    when max_bl >= 1000), plus consensus-supported split-read composites; MAPQ is
+    unused so repeats may match any valid copy.
   - Unitigs with < 3 reads are counted in raw GFA ctg/tot/N50/auN but excluded
     from coherence, coverage, and breakpoint metrics.
   - Same-strand overlap tools (Rawsamble and minimap2 --for-only) assemble + and -
@@ -52,6 +61,10 @@ import argparse
 import sys
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
+
+
+# Hit tuple: (chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen, dels)
+# where `dels` is a tuple of (del_s, del_e) confirmed deleted intervals in original ref coords.
 
 
 def parse_ref_len(ref_fa: str) -> int:
@@ -107,11 +120,29 @@ def parse_gfa(path: str):
     return utg_lens, ordered
 
 
-def parse_paf(path: str, wanted: set, min_bl: int = 500):
-    """Load both-strand truth alignments (incl. secondary >= 0.3*max_bl) for wanted reads.
-    Hit tuple: (chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen).
+def _query_adjacent(h1, h2, max_qgap: int = 1500) -> bool:
+    """True if h1 precedes h2 along the read with small query gap/overlap."""
+    qs1, qe1 = h1[6], h1[7]
+    qs2, qe2 = h2[6], h2[7]
+    if not (qs1 < qs2 and qe1 < qe2):
+        return False
+    qgap = qs2 - qe1
+    max_ov = min(2000, int(0.25 * min(qe1 - qs1, qe2 - qs2)))
+    return -max_ov <= qgap <= max_qgap
+
+
+def parse_paf(
+    path: str,
+    wanted: set,
+    min_bl: int = 500,
+    tol: int = 1000,
+    circular: bool = False,
+    min_sv_support: int = 3,
+):
+    """Load both-strand truth alignments for wanted reads and synthesize consensus SV/wrap composites.
+    Hit tuple: (chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen, dels).
     """
-    raw: Dict[str, List[Tuple[str, int, int, str, int, int, int, int, int]]] = defaultdict(list)
+    raw = defaultdict(list)
     with open(path, "rt") as fh:
         for ln in fh:
             p = ln.rstrip("\n").split("\t")
@@ -131,17 +162,102 @@ def parse_paf(path: str, wanted: set, min_bl: int = 500):
             bl = int(p[10])
             if bl < min_bl:
                 continue
-            raw[q].append((chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen))
+            raw[q].append((chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen, ()))
 
-    maps: Dict[str, List[Tuple[str, int, int, str, int, int, int, int, int]]] = {}
+    # Step 1: Collect candidate collinear deletion splits across all wanted reads
+    # and circular origin-wrapping splits (when circular=True).
+    del_cands_by_chr = defaultdict(list)
+    origin_wraps = defaultdict(list)
+    for q, hits in raw.items():
+        if len(hits) < 2:
+            continue
+        by_q = sorted(hits, key=lambda h: (h[6], h[7]))
+        nh = len(by_q)
+        for i in range(nh):
+            h1 = by_q[i]
+            c1, rs1, re1, st1, bl1, qlen1, qs1, qe1, tlen1, _ = h1
+            for j in range(i + 1, nh):
+                h2 = by_q[j]
+                if h2[0] != c1 or h2[3] != st1:
+                    continue
+                if not _query_adjacent(h1, h2):
+                    continue
+                c2, rs2, re2, st2, bl2, qlen2, qs2, qe2, tlen2, _ = h2
+                # Circular origin wraparound
+                if circular and tlen1 > 0:
+                    if st1 == "+" and (tlen1 - re1) <= 2000 and rs2 <= 2000:
+                        comp = (c1, rs1, tlen1 + re2, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ())
+                        origin_wraps[q].append(comp)
+                        continue
+                    if st1 == "-" and rs1 <= 2000 and (tlen1 - re2) <= 2000:
+                        comp = (c1, rs2, tlen1 + re1, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ())
+                        origin_wraps[q].append(comp)
+                        continue
+                # Collinear reference deletion
+                if st1 == "+":
+                    if re1 >= rs2:
+                        continue
+                    del_s, del_e = re1, rs2
+                    rs_c, re_c = rs1, re2
+                else:
+                    if re2 >= rs1:
+                        continue
+                    del_s, del_e = re2, rs1
+                    rs_c, re_c = rs2, re1
+                del_len = del_e - del_s
+                if del_len <= tol:
+                    continue
+                if tlen1 > 0 and del_len >= 0.5 * tlen1:
+                    continue
+                del_cands_by_chr[c1].append((del_s, del_e, q, (c1, rs_c, re_c, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ((del_s, del_e),))))
+
+    # Step 2: Cluster candidate deletions per chromosome (+/- 1000 bp) and require >= min_sv_support distinct reads
+    del_composites = defaultdict(list)
+    confirmed_dels_by_chr = defaultdict(list)
+    if min_sv_support > 0:
+        for chrom, cands in del_cands_by_chr.items():
+            cands.sort(key=lambda x: (x[0], x[1]))
+            clusters = []  # each: [sum_s, sum_e, count, set(reads), list((q, comp))]
+            for ds, de, q, comp in cands:
+                placed = False
+                for cl in clusters:
+                    ms = cl[0] / cl[2]
+                    me = cl[1] / cl[2]
+                    if abs(ds - ms) <= 1000 and abs(de - me) <= 1000:
+                        cl[0] += ds
+                        cl[1] += de
+                        cl[2] += 1
+                        cl[3].add(q)
+                        cl[4].append((q, comp))
+                        placed = True
+                        break
+                if not placed:
+                    clusters.append([ds, de, 1, {q}, [(q, comp)]])
+            for sum_s, sum_e, cnt, rset, items in clusters:
+                if len(rset) >= min_sv_support:
+                    confirmed_dels_by_chr[chrom].append((int(round(sum_s / cnt)), int(round(sum_e / cnt)), len(rset)))
+                    for q, comp in items:
+                        del_composites[q].append(comp)
+
+    # Step 3: Filter primary/secondary hits as before and append confirmed SV / circular-wrap composites
+    maps = {}
     for q, hits in raw.items():
         max_bl = max(h[4] for h in hits)
         if max_bl >= 1000:
             kept = [h for h in hits if h[4] >= 0.3 * max_bl]
         else:
-            kept = hits
+            kept = list(hits)
+        extras = del_composites.get(q, []) + origin_wraps.get(q, [])
+        if extras:
+            # Deduplicate composites by (chrom, rs, re, strand)
+            seen = {(h[0], h[1], h[2], h[3]) for h in kept}
+            for comp in extras:
+                key = (comp[0], comp[1], comp[2], comp[3])
+                if key not in seen:
+                    kept.append(comp)
+                    seen.add(key)
         maps[q] = kept
-    return maps
+    return maps, confirmed_dels_by_chr
 
 
 def estimate_bp_scale(unitigs, maps) -> float:
@@ -219,8 +335,6 @@ def transition_ok(
         delta_anchor = pos_k - pos_j
         delta_aligned = re_k - re_j
 
-    # Adjacent GFA step (off_j - off_k) is cut directly from read k's coordinate system -> scale by s_k.
-    # Multi-read skips span multiple reads -> scale by global_scale.
     step_scale = s_k if (idx_j == idx_k + 1) else global_scale
     delta_utg = max(0.0, (off_j - off_k) * step_scale)
     if dist_slack >= 0.0:
@@ -248,32 +362,41 @@ def count_unitig_breakpoints(
     tol: int, alpha: float, global_scale: float,
     dist_slack: float, dist_tol: int, circular: bool = False,
 ) -> int:
-    """Count consecutive mapped-read pairs in a unitig that fail local collinearity."""
+    """Stateful Viterbi minimum-breakpoint count across consecutive mapped reads in a unitig.
+
+    Each mapped read commits to a single placement (including any consensus SV/wrap composite),
+    so repeat-mediated fold-backs or translocations cannot teleport across strands/loci inside
+    a multi-mapping read for free.
+    """
     mapped_indices = [i for i, m in enumerate(mapped_flags) if m]
     if len(mapped_indices) < 2:
         return 0
-    breaks = 0
-    for pos in range(len(mapped_indices) - 1):
-        ik = mapped_indices[pos]
-        ij = mapped_indices[pos + 1]
-        off_k, rk, ust_k, _ck, tsk, tek = path[ik]
-        off_j, rj, ust_j, _cj, tsj, tej = path[ij]
-        ok = False
-        for ck, rsk, rek, rstk, _, qlenk, qsk, qek, clen in maps[rk]:
-            dk = -1 if (ust_k != rstk) else +1
-            sk = read_bp_scale(qlenk, qsk, qek, tsk, tek, global_scale)
-            pk = anchor_ref_pos(dk, ust_k, rsk, rek, qsk, qek, tsk * sk, tek * sk)
-            svk = abs((rek - rsk) - (qek - qsk))
-            for cj, rsj, rej, rstj, _, qlenj, qsj, qej, _clen2 in maps[rj]:
-                if cj != ck:
+
+    all_states = []
+    for idx in mapped_indices:
+        off, r, ust, _cl, ts, te = path[idx]
+        st_list = []
+        for chrom, rs, re, rst, _bl, qlen, qs, qe, clen, _dels in maps[r]:
+            d = -1 if (ust != rst) else +1
+            sr = read_bp_scale(qlen, qs, qe, ts, te, global_scale)
+            pos = anchor_ref_pos(d, ust, rs, re, qs, qe, ts * sr, te * sr)
+            sv = abs((re - rs) - (qe - qs))
+            st_list.append((chrom, rs, re, d, pos, sv, sr, clen))
+        all_states.append((idx, off, st_list))
+
+    prev_cost = [0] * len(all_states[0][2])
+    for t in range(1, len(all_states)):
+        ik, off_k, st_k = all_states[t - 1]
+        ij, off_j, st_j = all_states[t]
+        min_prev = min(prev_cost)
+        cur_cost = [min_prev + 1] * len(st_j)
+        active_k = [st_k[vi] for vi, c in enumerate(prev_cost) if c == min_prev]
+        for ui, (cj, rsj, rej, dj, pj, svj, _sj, _clen2) in enumerate(st_j):
+            for ck, rsk, rek, dk, pk, svk, sk, clen in active_k:
+                if ck != cj or dk != dj:
                     continue
-                dj = -1 if (ust_j != rstj) else +1
-                if dj != dk:
-                    continue
-                sj = read_bp_scale(qlenj, qsj, qej, tsj, tej, global_scale)
-                pj = anchor_ref_pos(dj, ust_j, rsj, rej, qsj, qej, tsj * sj, tej * sj)
-                svj = abs((rej - rsj) - (qej - qsj))
                 shifts = (0, clen, -clen) if (circular and clen > 0) else (0,)
+                ok = False
                 for sh in shifts:
                     if transition_ok(
                         dk, ik, rsk, rek, off_k, pk, svk, sk,
@@ -283,12 +406,10 @@ def count_unitig_breakpoints(
                         ok = True
                         break
                 if ok:
+                    cur_cost[ui] = min_prev
                     break
-            if ok:
-                break
-        if not ok:
-            breaks += 1
-    return breaks
+        prev_cost = cur_cost
+    return min(prev_cost)
 
 
 def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, dist_slack, dist_tol):
@@ -296,7 +417,7 @@ def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, 
     for idx, (off, r, ust, _cl, ts, te) in enumerate(path):
         if r not in maps:
             continue
-        for chrom, rs, re, rst, _bl, qlen, qs, qe, clen in maps[r]:
+        for chrom, rs, re, rst, _bl, qlen, qs, qe, clen, dels in maps[r]:
             flip = (ust != rst)
             if flip != (d == -1):
                 continue
@@ -309,7 +430,7 @@ def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, 
             sr = read_bp_scale(qlen, qs, qe, ts, te, global_scale)
             pos = anchor_ref_pos(d, ust, rs_s, re_s, qs, qe, ts * sr, te * sr)
             sv = abs((re - rs) - (qe - qs))
-            anchors.append((idx, chrom, rs_s, re_s, off, pos, sv, clen, sr))
+            anchors.append((idx, chrom, rs_s, re_s, off, pos, sv, clen, sr, dels))
     if not anchors:
         return 0, "*", [], 0
 
@@ -318,11 +439,11 @@ def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, 
     prv = [-1] * m
     best_j = 0
     for j in range(m):
-        idx_j, chr_j, rs_j, re_j, off_j, pos_j, sv_j, _, _ = anchors[j]
+        idx_j, chr_j, rs_j, re_j, off_j, pos_j, sv_j, _, _, _ = anchors[j]
         bj = 1
         bp_j = -1
         for k in range(j):
-            idx_k, chr_k, rs_k, re_k, off_k, pos_k, sv_k, _, s_k = anchors[k]
+            idx_k, chr_k, rs_k, re_k, off_k, pos_k, sv_k, _, s_k, _ = anchors[k]
             if chr_k != chr_j or idx_k >= idx_j:
                 continue
             if not transition_ok(
@@ -346,6 +467,34 @@ def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, 
         cur = prv[cur]
     nodes.reverse()
     return dp[best_j], anchors[best_j][1], nodes, cut
+
+
+def _subtract_intervals(base_ivs: List[Tuple[int, int]], del_ivs: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """Subtract a list of deleted intervals from base intervals."""
+    if not del_ivs:
+        return base_ivs
+    dels = sorted(del_ivs)
+    md = [dels[0]]
+    for ds, de in dels[1:]:
+        if ds <= md[-1][1]:
+            if de > md[-1][1]:
+                md[-1] = (md[-1][0], de)
+        else:
+            md.append((ds, de))
+    out = []
+    for bs, be in base_ivs:
+        cur_s = bs
+        for ds, de in md:
+            if de <= cur_s or ds >= be:
+                continue
+            if ds > cur_s:
+                out.append((cur_s, ds))
+            cur_s = max(cur_s, de)
+            if cur_s >= be:
+                break
+        if cur_s < be:
+            out.append((cur_s, be))
+    return out
 
 
 def best_chain_method1(
@@ -399,44 +548,50 @@ def best_chain_method1(
     cov_intervals = []
     if best_chain_nodes:
         clen = best_chain_nodes[0][7]
-        prev_idx, _, cur_s, cur_e, _, _, _, _, _ = best_chain_nodes[0]
+        prev_idx, _, cur_s, cur_e, _, _, _, _, _, cur_dels0 = best_chain_nodes[0]
         prev_s, prev_e = cur_s, cur_e
+        cur_dels = list(cur_dels0)
         raw_spans = []
         for a in best_chain_nodes[1:]:
-            idx, _, s, e, _, _, _, _, _ = a
+            idx, _, s, e, _, _, _, _, _, dels = a
             gap = (s - prev_e) if best_d == +1 else (prev_s - e)
             has_mapped_mid = (idx > prev_idx + 1) and any(
                 mapped_flags[t] for t in range(prev_idx + 1, idx)
             )
             if gap > tol or has_mapped_mid:
-                raw_spans.append((cur_s, cur_e))
+                raw_spans.append((cur_s, cur_e, cur_dels))
                 cur_s, cur_e = s, e
+                cur_dels = list(dels)
             else:
                 if s < cur_s:
                     cur_s = s
                 if e > cur_e:
                     cur_e = e
+                if dels:
+                    cur_dels.extend(dels)
             prev_idx, prev_s, prev_e = idx, s, e
-        raw_spans.append((cur_s, cur_e))
+        raw_spans.append((cur_s, cur_e, cur_dels))
 
-        for s, e in raw_spans:
-            slen = e - s
-            if circular and clen > 0 and slen > clen:
-                slen = clen
-            spans_for_len.append((best_chr, 0, slen))
+        for s, e, dels in raw_spans:
             if best_cut > 0 and clen > 0:
                 if e - s >= clen:
-                    cov_intervals.append((best_chr, 0, clen))
+                    base_ivs = [(0, clen)]
                 else:
                     os_ = (s + best_cut) % clen
                     oe_ = os_ + (e - s)
                     if oe_ <= clen:
-                        cov_intervals.append((best_chr, os_, oe_))
+                        base_ivs = [(os_, oe_)]
                     else:
-                        cov_intervals.append((best_chr, os_, clen))
-                        cov_intervals.append((best_chr, 0, oe_ - clen))
+                        base_ivs = [(os_, clen), (0, oe_ - clen)]
             else:
-                cov_intervals.append((best_chr, s, e))
+                base_ivs = [(s, e)]
+            eff_ivs = _subtract_intervals(base_ivs, dels)
+            slen = sum(ie - is_ for is_, ie in eff_ivs)
+            if circular and clen > 0 and slen > clen:
+                slen = clen
+            spans_for_len.append((best_chr, 0, slen))
+            for is_, ie in eff_ivs:
+                cov_intervals.append((best_chr, is_, ie))
 
     nc_misplaced = n_mapped - best_k
     n_breaks = count_unitig_breakpoints(
@@ -457,9 +612,9 @@ def adj_pair_stats(unitigs, maps, tol: int = 1000, circular: bool = False):
                 continue
             tot_adj += 1
             best_gap = None
-            for c1, s1, e1, rst1, _, _, _, _, clen in maps[r1]:
+            for c1, s1, e1, rst1, _, _, _, _, clen, _ in maps[r1]:
                 d1 = -1 if (st1 != rst1) else +1
-                for c2, s2, e2, rst2, _, _, _, _, _ in maps[r2]:
+                for c2, s2, e2, rst2, _, _, _, _, _, _ in maps[r2]:
                     d2 = -1 if (st2 != rst2) else +1
                     if c1 != c2 or d1 != d2:
                         continue
@@ -527,6 +682,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     p.add_argument("--alpha", type=float, default=1.25, help="Unmapped-bridge scale factor on GFA offset delta [1.25]")
     p.add_argument("--dist-slack", type=float, default=0.25, help="Relative slack comparing delta_ref vs delta_utg (-1 disables) [0.25]")
     p.add_argument("--dist-tol", type=int, default=2000, help="Additive tolerance in bp for delta_ref vs delta_utg [2000]")
+    p.add_argument("--min-sv-support", type=int, default=3, help="Min distinct split reads supporting a sample deletion to allow traversal (0 disables) [3]")
     p.add_argument("--circular", action="store_true", help="Allow circular origin wraparound (for circular bacterial chromosomes)")
     p.add_argument("--summary-only", action="store_true", help="Print only the summary line (omit per-unitig table)")
     args = p.parse_args(argv)
@@ -536,7 +692,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         sys.exit("No a lines found in the GFA; nothing to score.")
 
     wanted = {r for path in unitigs.values() for (_off, r, _st, _cl, _ts, _te) in path}
-    maps = parse_paf(args.paf, wanted)
+    maps, _confirmed_dels = parse_paf(
+        args.paf, wanted, tol=args.tol, circular=args.circular, min_sv_support=args.min_sv_support
+    )
     global_scale = estimate_bp_scale(unitigs, maps)
     ref_len = parse_ref_len(args.ref) if args.ref else args.ref_len
 

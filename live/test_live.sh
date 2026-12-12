@@ -205,7 +205,7 @@ echo ""
 
 # Use --live-duration for timeout (works on both macOS and Linux)
 # Icarust uses TLS, so we need --live-tls with the CA cert
-bin/rawhash2 -x sensitive --r10 --live \
+bin/rawhash2 -x r10 --live \
     --live-port 10001 \
     --live-tls \
     --live-tls-cert "$ICARUST_CA" \
