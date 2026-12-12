@@ -533,7 +533,7 @@ gRPC requires C++14. If you see standard library errors, ensure you're using GCC
 Received message larger than max (7299777 vs. 4194304)
 ```
 
-The default gRPC max receive message size is 4MB. Calibrated mode with 512 channels can exceed this. The pod5 replay server sets a 256MB limit on its side; ensure the rawhash2 build also uses a sufficiently large limit. As a workaround, use uncalibrated mode (int16 is half the size of float32).
+The default gRPC max receive message size is 4MB; RawHash2 configures a 256MB client receive limit automatically (`SetMaxReceiveMessageSize`). Ensure your gRPC server also sets a sufficiently large send limit (the pod5 replay server uses 256MB), or use uncalibrated mode (`--live-uncalibrated`, half the payload size).
 
 ### TLS Issues
 
