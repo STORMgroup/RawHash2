@@ -137,6 +137,12 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"no-runner-up-ratio",	ko_no_argument,			434 },
 	{ (char*)"robust-norm",			ko_no_argument,			435 },
 	{ (char*)"no-robust-norm",		ko_no_argument,			436 },
+	{ (char*)"su-rel-tol",			ko_required_argument,	437 },
+	{ (char*)"su-min-abund",		ko_required_argument,	438 },
+	{ (char*)"su-alpha",			ko_required_argument,	439 },
+	{ (char*)"su-drift-alpha",		ko_required_argument,	440 },
+	{ (char*)"su-unit",				ko_required_argument,	441 },
+	{ (char*)"taxon-map",			ko_required_argument,	442 },
 	{ 0, 0, 0 }
 };
 
@@ -599,10 +605,20 @@ int main(int argc, char *argv[])
 		else if (c == 335) {opt.threshold2 = atof(o.arg); ipt.threshold2 = atof(o.arg);}// --seg-threshold2
 		else if (c == 336) {opt.peak_height = atof(o.arg); ipt.peak_height = atof(o.arg);}// --seg-peak-height
 		else if (c == 337) opt.flag |= RI_M_SEQUENCEUNTIL;// --sequence-until
-		else if (c == 338) opt.t_threshold = atof(o.arg);// --threshold
-		else if (c == 339) opt.tn_samples = atoi(o.arg);// --n-samples
+		else if (c == 338) { fprintf(stderr, "[W::main] --threshold is deprecated and ignored; use --su-rel-tol FLOAT (e.g. 0.20)\n"); }
+		else if (c == 437) opt.t_threshold = atof(o.arg);// --su-rel-tol
+		else if (c == 339) { opt.tn_samples = atoi(o.arg); fprintf(stderr, "[W::main] --n-samples is deprecated and ignored by the interval-based Sequence Until rule\n"); }
 		else if (c == 340) opt.ttest_freq = atoi(o.arg);// --test-frequency
 		else if (c == 341) opt.tmin_reads = atoi(o.arg);// --min-reads
+		else if (c == 438) opt.su_min_abund = atof(o.arg);// --su-min-abund
+		else if (c == 439) opt.su_alpha = atof(o.arg);// --su-alpha
+		else if (c == 440) opt.su_drift_alpha = atof(o.arg);// --su-drift-alpha
+		else if (c == 441) { // --su-unit
+			if (strcmp(o.arg, "reads") == 0) opt.su_use_samples = 0;
+			else if (strcmp(o.arg, "samples") == 0) opt.su_use_samples = 1;
+			else { fprintf(stderr, "[ERROR] unknown --su-unit \"%s\" (expected \"reads\" or \"samples\")\n", o.arg); return 1; }
+		}
+		else if (c == 442) opt.su_taxon_map = o.arg;// --taxon-map
 		else if (c == 342) opt.mid_occ_frac = atof(o.arg);// --occ-frac
 		else if (c == 344) {ipt.flag |= RI_I_STORE_SIG;} // --store-sig
 		else if (c == 345) {ipt.flag |= RI_I_SIG_TARGET;} // --sig-target
@@ -841,11 +857,15 @@ int main(int argc, char *argv[])
 
 
 			fprintf(fp_help, "\n  Sequence Until (real-time abundance estimation):\n");
-			fprintf(fp_help, "    --sequence-until       activate Sequence Until mode\n");
-			fprintf(fp_help, "    --threshold FLOAT      outlier distance threshold [%g]\n", opt.t_threshold);
-			fprintf(fp_help, "    --n-samples INT        previous estimations to compare [%u]\n", opt.tn_samples);
-			fprintf(fp_help, "    --test-frequency INT   re-estimate every INT reads [%u]\n", opt.ttest_freq);
-			fprintf(fp_help, "    --min-reads INT        min reads before first estimate [%u]\n", opt.tmin_reads);
+			fprintf(fp_help, "    --sequence-until         activate Sequence Until mode (simultaneous Wilson CI + split-half drift guard)\n");
+			fprintf(fp_help, "    --su-rel-tol FLOAT       max relative CI half-width per taxon above floor [%g]\n", opt.t_threshold);
+			fprintf(fp_help, "    --su-min-abund FLOAT     abundance floor; taxa with upper CI bound below this are exempt [%g]\n", opt.su_min_abund);
+			fprintf(fp_help, "    --su-alpha FLOAT         simultaneous CI error rate across all taxa [%g]\n", opt.su_alpha);
+			fprintf(fp_help, "    --su-drift-alpha FLOAT   split-half G-test alpha (0 disables drift guard) [%g]\n", opt.su_drift_alpha);
+			fprintf(fp_help, "    --su-unit STR            weighting unit: reads (default) or samples (pore time, per-taxon var) [reads]\n");
+			fprintf(fp_help, "    --taxon-map FILE         optional contig<TAB>taxon TSV (else auto-groups TAXON|contig prefixes)\n");
+			fprintf(fp_help, "    --test-frequency INT     evaluate stopping rule every INT processed reads [%u]\n", opt.ttest_freq);
+			fprintf(fp_help, "    --min-reads INT          min total processed reads before first check [%u]\n", opt.tmin_reads);
 
 #ifndef NGRPCRH
 			fprintf(fp_help, "\n  Live Streaming (MinKNOW/Icarust):\n");
@@ -1089,6 +1109,7 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	int su_idx_parts = 0;
 	while ((ri = ri_idx_reader_read(idx_rdr, &pore, n_threads, io_n_threads)) != 0) {
 		int ret;
 		if (ri_verbose >= 3)
@@ -1100,14 +1121,46 @@ int main(int argc, char *argv[])
 #endif
 		) ri_mapopt_update(&opt, ri);
 		if (ri_verbose >= 3) ri_idx_stat(ri);
-		if ((opt.flag & RI_M_DTW_EVALUATE_CHAINS) &&
-		    (!(ri->flag & RI_I_STORE_SIG) || (ri->flag & RI_I_PERSISTENCE)) &&
-		    (argc - (o.ind + 1) > 0
+		if (opt.flag & RI_M_SEQUENCEUNTIL) {
+			if (ri_su_validate_opts(opt.t_threshold, opt.su_min_abund, opt.su_alpha,
+			                        opt.su_drift_alpha, opt.tmin_reads, opt.ttest_freq) != 0) {
+				ri_idx_destroy(ri);
+				ri_idx_reader_close(idx_rdr);
+				return 1;
+			}
 #ifndef NGRPCRH
-		     || live_mode
+			if (live_mode) {
+				fprintf(stderr, "[ERROR] --sequence-until is not yet supported in live mode\n");
+				ri_idx_destroy(ri);
+				ri_idx_reader_close(idx_rdr);
+				return 1;
+			}
 #endif
-		    )) {
-			if (ri->flag & RI_I_PERSISTENCE)
+			if ((ri->flag & RI_I_SIG_TARGET) && (argc - (o.ind + 1) > 0)) {
+				fprintf(stderr, "[ERROR] --sequence-until is only supported for reference-guided mapping, not all-vs-all signal overlapping\n");
+				ri_idx_destroy(ri);
+				ri_idx_reader_close(idx_rdr);
+				return 1;
+			}
+			if (su_idx_parts > 0) {
+				fprintf(stderr, "[ERROR] --sequence-until does not support multi-part indexes; rebuild with a larger -I batch size\n");
+				ri_idx_destroy(ri);
+				ri_idx_reader_close(idx_rdr);
+				return 1;
+			}
+			su_idx_parts++;
+		}
+		if (((opt.flag & RI_M_DTW_OUTPUT_CIGAR) && !(opt.flag & RI_M_DTW_EVALUATE_CHAINS)) ||
+		    ((opt.flag & RI_M_DTW_EVALUATE_CHAINS) &&
+		     (!(ri->flag & RI_I_STORE_SIG) || (ri->flag & RI_I_PERSISTENCE)) &&
+		     (argc - (o.ind + 1) > 0
+#ifndef NGRPCRH
+		      || live_mode
+#endif
+		     ))) {
+			if ((opt.flag & RI_M_DTW_OUTPUT_CIGAR) && !(opt.flag & RI_M_DTW_EVALUATE_CHAINS))
+				fprintf(stderr, "[ERROR] --dtw-output-cigar requires --dtw-evaluate-chains (with t-test segmentation, e.g. -x r9 or -x r10-ttest)\n");
+			else if (ri->flag & RI_I_PERSISTENCE)
 				fprintf(stderr, "[ERROR] --dtw-evaluate-chains is only supported with t-test segmentation (e.g. -x r9 or -x r10-ttest), not persistence mode\n");
 			else
 				fprintf(stderr, "[ERROR] --dtw-evaluate-chains requires an index built with --store-sig\n");

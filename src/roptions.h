@@ -144,10 +144,15 @@ typedef struct ri_mapopt_s{
 	float dtw_match_bonus;
 	float dtw_min_score;
 
-	float t_threshold;
-	uint32_t tn_samples;
-	uint32_t ttest_freq;
-	uint32_t tmin_reads;
+	float t_threshold;        /* Sequence Until: max relative CI half-width (--su-rel-tol / --threshold) */
+	float su_min_abund;       /* Sequence Until: abundance floor (--su-min-abund) */
+	float su_alpha;           /* Sequence Until: simultaneous CI alpha (--su-alpha) */
+	float su_drift_alpha;     /* Sequence Until: split-half G-test alpha (--su-drift-alpha; <=0 disables) */
+	int su_use_samples;       /* Sequence Until: 0 = reads (unit weight), 1 = raw signal samples (--su-unit) */
+	const char *su_taxon_map; /* Sequence Until: optional contig->taxon TSV path (--taxon-map) */
+	uint32_t tn_samples;      /* deprecated (retained for CLI compatibility) */
+	uint32_t ttest_freq;      /* Sequence Until: check interval in total processed reads (--test-frequency) */
+	uint32_t tmin_reads;      /* Sequence Until: min total processed reads before first check (--min-reads) */
 	
 	int64_t flag;    // see ri_F_* macros
 	int64_t mini_batch_size; // size of a batch of query bases to process in parallel

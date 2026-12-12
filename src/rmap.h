@@ -2,6 +2,7 @@
 #define RMAP_H
 
 #include "rindex.h"
+#include "sequence_until.h"
 #include "rsig.h"
 #include "chain.h"
 
@@ -62,10 +63,8 @@ typedef struct pipeline_ms{
 	ri_sig_file_t *fp;
 	const ri_idx_t *ri;
 	const char **fn;
-	uint32_t su_nreads, su_nestimations, ab_count, su_cur;
-	float** su_estimations;
-	uint32_t* su_c_estimations;
-	int su_stop;
+	ri_su_t *su;
+	int su_stopped; /* accessed atomically between step 0 and step 1 */
 } pipeline_mt;
 
 typedef struct step_ms{
@@ -84,6 +83,7 @@ typedef struct step_ms{
 	void *batch_ext_peaks;     /* ri_ext_peaks_t* (small khash, this batch only) */
 	void *batch_ext_events;    /* ri_ext_events_t* (small khash, this batch only) */
 	ri_mapopt_t batch_opt;     /* shallow copy of *p->opt; ext_peaks/events overridden */
+	int su_cut;                /* per-batch output cap from Sequence Until (-1 = emit all) */
 } step_mt;
 
 /**

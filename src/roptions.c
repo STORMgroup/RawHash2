@@ -167,9 +167,14 @@ void ri_mapopt_init(ri_mapopt_t *opt)
 	opt->max_segment_length = 500; // existing behavior
 	opt->skip_first_events = 0; // number of leading events to skip (0 = none)
 
-	//Sequence until parameters
-	opt->t_threshold = 1.5f; //--threshold
-	opt->tn_samples = 5; //--n-samples
-	opt->ttest_freq = 500; //--test-frequency
-	opt->tmin_reads = 500; //--min-reads
+	//Sequence Until parameters (simultaneous Wilson CI + upper-bound exemption + split-half drift guard)
+	opt->t_threshold = 0.20f;    // --su-rel-tol / --threshold
+	opt->su_min_abund = 0.01f;   // --su-min-abund
+	opt->su_alpha = 0.05f;       // --su-alpha
+	opt->su_drift_alpha = 0.01f; // --su-drift-alpha
+	opt->su_use_samples = 0;     // --su-unit reads|samples
+	opt->su_taxon_map = NULL;    // --taxon-map
+	opt->tn_samples = 5;         // deprecated
+	opt->ttest_freq = 500;       // --test-frequency
+	opt->tmin_reads = 1000;      // --min-reads
 }

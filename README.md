@@ -205,11 +205,11 @@ RawHash2 outputs standard 12-column PAF records (using `*` for unmapped reads) f
 
 ## Signal Alignment (RawAlign)
 
-RawHash2 integrates DTW-based signal alignment ([RawAlign](https://doi.org/10.1109/ACCESS.2024.3520669)). Build the index with `--store-sig`, then enable chain evaluation and optional CIGAR output:
+RawHash2 integrates DTW-based signal alignment ([RawAlign](https://doi.org/10.1109/ACCESS.2024.3520669)). DTW alignment operates on t-test events (`-x r10-ttest` or `-x r9`); build the index with `--store-sig`, then enable chain evaluation and optional CIGAR output:
 
 ```bash
-rawhash2 -d ref.ind -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt --store-sig -t 32 ref.fa
-rawhash2 -t 32 --dtw-evaluate-chains --dtw-output-cigar ref.ind pod5_files/ > mapping.paf
+rawhash2 -x r10-ttest -d ref.ind -p extern/local_kmer_models/uncalled_r1041_model_only_means.txt --store-sig -t 32 ref.fa
+rawhash2 -x r10-ttest -t 32 --dtw-evaluate-chains --dtw-output-cigar ref.ind pod5_files/ > mapping.paf
 ```
 
 Key options: `--dtw-border-constraint` (`global`, `sparse`, `local`; default `sparse`), `--dtw-fill-method` (`full` or `banded[=FRAC]`; default `banded`), `--dtw-match-bonus` (`0.4`), `--dtw-min-score` (`20.0`).
@@ -237,11 +237,13 @@ rawhash2 -x r10 --disable-adaptive --peaks-file peaks_refined.tsv -t 32 ref.ind 
 
 ## Sequence Until (Real-Time Abundance Estimation)
 
+Sequence Until monitors per-taxon relative abundance online and stops once every taxon either meets the target simultaneous confidence-interval precision (`--su-rel-tol`, default `0.20`) or has its upper confidence bound below the abundance floor (`--su-min-abund`, default `0.01`), guarded against non-stationary mapped composition drift by a split-half test (`--su-drift-alpha`, default `0.01`). Note: Sequence Until assumes the major organisms present in the sample are represented in the reference index and requires a single-part index. Reference contigs formatted as `TAXON|contig` are automatically grouped by taxon (or supply `--taxon-map contig_to_taxon.tsv`).
+
 ```bash
-rawhash2 -t 32 --sequence-until ref.ind pod5_files/ > mapping.paf
+rawhash2 -x r10large -t 32 --sequence-until ref.ind pod5_files/ > mapping.paf
 ```
 
-Key parameters: `--threshold` (`1.5`), `--n-samples` (`5`), `--test-frequency` (`500`), `--min-reads` (`500`).
+Key parameters: `--su-rel-tol` (`0.20`), `--su-min-abund` (`0.01`), `--su-alpha` (`0.05`), `--su-drift-alpha` (`0.01`), `--su-unit` (`reads` or `samples`), `--taxon-map`, `--test-frequency` (`500`), `--min-reads` (`1000`).
 
 ## Rawsamble (All-vs-All Overlapping for *De Novo* Assembly)
 

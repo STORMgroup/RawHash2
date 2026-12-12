@@ -1330,14 +1330,20 @@ static void *map_worker_pipeline(void *shared,
         step_mt *s;
         s = (step_mt*)calloc(1, sizeof(step_mt));
 
+		if (__atomic_load_n(&p->su_stopped, __ATOMIC_ACQUIRE)) {
+			free(s);
+			return 0;
+		}
+
 		s->sig = ri_sig_read_frag(p, p->mini_batch_size, &s->n_sig);
 
 		#ifdef PROFILERH
 		ri_filereadtime += ri_realtime() - file_t;
 		#endif
 
-		if (s->n_sig && !p->su_stop) {
+		if (s->n_sig && !__atomic_load_n(&p->su_stopped, __ATOMIC_ACQUIRE)) {
 			s->p = p;
+			s->su_cut = -1;
 			for (i = 0; i < s->n_sig; ++i)
 				(*(s->sig[i])).rid = p->n_processed++;
 			s->buf = (ri_tbuf_t**)calloc(p->n_threads, sizeof(ri_tbuf_t*));
@@ -1365,7 +1371,16 @@ static void *map_worker_pipeline(void *shared,
 
 			return s;
 		} else if(s){
-			if(s->sig) {free(s->sig); s->sig = NULL;}
+			if(s->sig) {
+				for (i = 0; i < s->n_sig; ++i) {
+					ri_sig_t *curS = s->sig[i];
+					if (!curS) continue;
+					if (curS->sig) free(curS->sig);
+					if (curS->name) free(curS->name);
+					free(curS);
+				}
+				free(s->sig); s->sig = NULL;
+			}
 			free(s); s = NULL;
 		}
     } else if (step == 1) { // step 1: map
@@ -1373,38 +1388,29 @@ static void *map_worker_pipeline(void *shared,
 		#ifdef PROFILERH
 		double map_multit = ri_realtime();
 		#endif
-		if(!p->su_stop) kt_for(p->n_threads, map_worker_for, in, s->n_sig);
+		if (__atomic_load_n(&p->su_stopped, __ATOMIC_ACQUIRE)) {
+			s->su_cut = 0;
+			return in;
+		}
+		kt_for(p->n_threads, map_worker_for, in, s->n_sig);
 		#ifdef PROFILERH
 		ri_maptime_multithread += ri_realtime() - map_multit;
 		#endif
 
-		//Debugging for sweeping purposes
-		// if(p->su_nreads >= 1000) p->su_stop = p->su_nreads;
-
-		if(p->opt->flag & RI_M_SEQUENCEUNTIL && !p->su_stop){
+		if (p->su) {
 			const ri_idx_t *ri = p->ri;
 			for (k = 0; k < s->n_sig; ++k) {
-				if(s->reg[k] && s->reg[k]->maps[0].ref_id < ri->n_seq && s->reg[k]->read_name && s->reg[k]->maps[0].mapped){
-					ri_reg1_t* reg0 = s->reg[k];
-					p->su_c_estimations[reg0->maps[0].ref_id] += reg0->maps[0].fragment_length;
-					p->ab_count += reg0->maps[0].fragment_length;
-					p->su_nreads++;
-					if(p->su_nreads > p->opt->tmin_reads && !(p->su_nreads%p->opt->ttest_freq)){
-						//calculate abundance
-						for(uint32_t ce = 0; ce < ri->n_seq; ++ce){
-							p->su_estimations[p->su_cur][ce] =  (float)p->su_c_estimations[ce]/p->ab_count;
-						}
-						
-						if(++p->su_cur >= p->opt->tn_samples) p->su_cur = 0;
-						if(p->su_nestimations++ >= p->opt->tn_samples){
-							if(find_outlier((const float**)p->su_estimations, ri->n_seq, p->opt->tn_samples) <= p->opt->t_threshold){
-								//sending the stop signal.
-								p->su_stop = k+1;
-								fprintf(stderr, "[M::%s] Sequence Until is activated, stopping sequencing after processing %d mapped reads\n", __func__, p->su_nreads);
-								break;
-							}
-						}
-					}
+				ri_reg1_t *reg0 = s->reg[k];
+				int is_mapped = (reg0 && reg0->read_name && reg0->n_maps > 0 &&
+				                 reg0->maps && reg0->maps[0].mapped &&
+				                 reg0->maps[0].ref_id < ri->n_seq) ? 1 : 0;
+				uint32_t ref_id = is_mapped ? reg0->maps[0].ref_id : 0;
+				uint32_t nsamp  = s->sig[k] ? s->sig[k]->l_sig : 0;
+				if (ri_su_update(p->su, is_mapped, ref_id, nsamp)) {
+					s->su_cut = k + 1;
+					__atomic_store_n(&p->su_stopped, 1, __ATOMIC_RELEASE);
+					ri_su_print_summary(p->su, stderr);
+					break;
 				}
 			}
 		}
@@ -1413,56 +1419,58 @@ static void *map_worker_pipeline(void *shared,
 		// void *km = 0;
         step_mt *s = (step_mt*)in;
 		const ri_idx_t *ri = p->ri;
+		int emit_n = (s->su_cut >= 0 && s->su_cut < s->n_sig) ? s->su_cut : s->n_sig;
 		for (k = 0; k < s->n_sig; ++k) {
 			if(s->reg[k]){
 				ri_reg1_t* reg0 = s->reg[k];
-				// char strand = reg0->rev?'-':'+';
-
-				// fprintf(stderr, "%s %d %d\n", reg0->read_name, reg0->n_maps, reg0->maps[0].mapped);
-				
 				if(reg0->read_name){
-					if(reg0->n_maps > 0 && (!p->su_stop || k < p->su_stop)){
-						for(uint32_t m = 0; m < reg0->n_maps; ++m){
-							if(reg0->maps[m].ref_id < ri->n_seq){
-								uint32_t q_span = (reg0->maps[m].read_end_position > reg0->maps[m].read_start_position)
-									? (reg0->maps[m].read_end_position - reg0->maps[m].read_start_position) : 0;
-								uint32_t t_span = reg0->maps[m].fragment_length;
-								uint32_t paf_ml = (q_span < t_span) ? q_span : t_span;
-								uint32_t paf_bl = (q_span > t_span) ? q_span : t_span;
-								fprintf(stdout, "%s\t%u\t%u\t%u\t%c\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%s\n",
-									reg0->read_name,
-									reg0->maps[m].read_length,
-									reg0->maps[m].read_start_position,
-									reg0->maps[m].read_end_position,
-									reg0->maps[m].rev?'-':'+',
-									(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].name:ri->seq[reg0->maps[m].ref_id].name,
-									(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].l_sig:ri->seq[reg0->maps[m].ref_id].len,
-									reg0->maps[m].fragment_start_position,
-									reg0->maps[m].fragment_start_position + reg0->maps[m].fragment_length,
-									paf_ml,
-									paf_bl,
-									reg0->maps[m].mapq,
-									reg0->maps[m].tags);
+					if(k < emit_n){
+						if(reg0->n_maps > 0){
+							for(uint32_t m = 0; m < reg0->n_maps; ++m){
+								if(reg0->maps[m].ref_id < ri->n_seq){
+									uint32_t q_span = (reg0->maps[m].read_end_position > reg0->maps[m].read_start_position)
+										? (reg0->maps[m].read_end_position - reg0->maps[m].read_start_position) : 0;
+									uint32_t t_span = reg0->maps[m].fragment_length;
+									uint32_t paf_ml = (q_span < t_span) ? q_span : t_span;
+									uint32_t paf_bl = (q_span > t_span) ? q_span : t_span;
+									fprintf(stdout, "%s\t%u\t%u\t%u\t%c\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%s\n",
+										reg0->read_name,
+										reg0->maps[m].read_length,
+										reg0->maps[m].read_start_position,
+										reg0->maps[m].read_end_position,
+										reg0->maps[m].rev?'-':'+',
+										(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].name:ri->seq[reg0->maps[m].ref_id].name,
+										(ri->flag&RI_I_SIG_TARGET)?ri->sig[reg0->maps[m].ref_id].l_sig:ri->seq[reg0->maps[m].ref_id].len,
+										reg0->maps[m].fragment_start_position,
+										reg0->maps[m].fragment_start_position + reg0->maps[m].fragment_length,
+										paf_ml,
+										paf_bl,
+										reg0->maps[m].mapq,
+										reg0->maps[m].tags);
+								}
+								if(reg0->maps[m].tags) {free(reg0->maps[m].tags); reg0->maps[m].tags = NULL;}
 							}
+						}else{
+							fprintf(stdout, "%s\t%u\t*\t*\t*\t*\t*\t*\t*\t*\t*\t%u\t%s\n",
+								reg0->read_name,
+								reg0->maps[0].read_length,
+								reg0->maps[0].mapq,
+								reg0->maps[0].tags);
+							if(reg0->maps[0].tags) {free(reg0->maps[0].tags); reg0->maps[0].tags = NULL;}
+						}
+					}else if(reg0->maps){
+						/* Post-stop reads in the triggering batch: free cleanly without emitting PAF lines */
+						uint32_t n_free = (reg0->n_maps > 0) ? reg0->n_maps : 1;
+						for(uint32_t m = 0; m < n_free; ++m){
 							if(reg0->maps[m].tags) {free(reg0->maps[m].tags); reg0->maps[m].tags = NULL;}
 						}
-					}else{
-						fprintf(stdout, "%s\t%u\t*\t*\t*\t*\t*\t*\t*\t*\t*\t%u\t%s\n", 
-						reg0->read_name, 
-						reg0->maps[0].read_length, 
-						reg0->maps[0].mapq, 
-						reg0->maps[0].tags);
-
-						if(reg0->maps[0].tags) {free(reg0->maps[0].tags); reg0->maps[0].tags = NULL;}
 					}
 				}
-
-				// if(reg0->tags) {free(reg0->tags); reg0->tags = NULL;}
 				if(reg0->maps){free(reg0->maps); reg0->maps = NULL;}
 				free(reg0); s->reg[k] = NULL;
-				fflush(stdout);
 			}
 		}
+		if (emit_n > 0) fflush(stdout);
 
 		for (i = 0; i < p->n_threads; ++i) ri_tbuf_destroy(s->buf[i]);
 		if(s->buf){free(s->buf); s->buf = NULL;}
@@ -1526,32 +1534,32 @@ int ri_map_file_frag(const ri_idx_t *idx,
 	pl.cur_fp = 1;
 	pl.cur_f = 1;
 	pl.opt = opt, pl.ri = idx;
-	pl.su_stop = 0;
+	pl.su_stopped = 0;
+	pl.su = NULL;
 
-	if(opt->flag & RI_M_SEQUENCEUNTIL){
-		pl.su_nreads = 0;
-		pl.su_nestimations = 0;
-		pl.ab_count = 0;
-		pl.su_cur = 0;
-		pl.su_estimations = (float**)calloc(opt->tn_samples, sizeof(float*));
-		for(uint32_t i = 0; i < opt->tn_samples; ++i) pl.su_estimations[i] = (float*)calloc(idx->n_seq, sizeof(float));
-
-		pl.su_c_estimations = (uint32_t*)calloc(idx->n_seq, sizeof(uint32_t));
+	if (opt->flag & RI_M_SEQUENCEUNTIL) {
+		char **seq_names = (char**)calloc(idx->n_seq > 0 ? idx->n_seq : 1, sizeof(char*));
+		for (uint32_t i = 0; i < idx->n_seq; ++i)
+			seq_names[i] = (idx->flag & RI_I_SIG_TARGET) ? idx->sig[i].name : idx->seq[i].name;
+		pl.su = ri_su_init(idx->n_seq, seq_names, opt->su_taxon_map,
+		                   opt->t_threshold, opt->su_min_abund, opt->su_alpha,
+		                   opt->su_drift_alpha, opt->tmin_reads, opt->ttest_freq,
+		                   opt->su_use_samples);
+		free(seq_names);
+		if (!pl.su) {
+			ri_sig_close(pl.fp);
+			for (size_t i = 0; i < fnames.n; ++i) if (fnames.a[i]) free(fnames.a[i]);
+			rh_kv_destroy(fnames);
+			return -1;
+		}
 	}
-	
+
 	kt_pipeline(pl_threads, map_worker_pipeline, &pl, 3);
 
-	if(opt->flag & RI_M_SEQUENCEUNTIL){
-		// pl.su_nreads = 0;
-		// pl.su_nestimations = 0;
-		// pl.su_stop = 0;
-		if(pl.su_estimations){
-			for(uint32_t i = 0; i < opt->tn_samples; ++i) 
-				if(pl.su_estimations[i]){free(pl.su_estimations[i]); pl.su_estimations[i] = NULL;}
-			free(pl.su_estimations); pl.su_estimations = NULL;
-		}
-
-		if(pl.su_c_estimations){free(pl.su_c_estimations); pl.su_c_estimations = NULL;}
+	if (pl.su) {
+		if (!pl.su->stopped) ri_su_print_summary(pl.su, stderr);
+		ri_su_destroy(pl.su);
+		pl.su = NULL;
 	}
 
 	#ifdef PROFILERH
