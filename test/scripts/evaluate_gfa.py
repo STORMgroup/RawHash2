@@ -58,8 +58,10 @@ Usage:
 """
 
 import argparse
+import gzip
 import sys
-from collections import defaultdict
+import heapq
+from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Tuple
 
 
@@ -67,13 +69,52 @@ from typing import Dict, List, Optional, Tuple
 # where `dels` is a tuple of (del_s, del_e) confirmed deleted intervals in original ref coords.
 
 
-def parse_ref_len(ref_fa: str) -> int:
+def parse_ref_lens(ref_fa: str) -> Tuple[int, Dict[str, int]]:
+    """Return (total_len, per_species_len) from a reference FASTA.
+    Species prefix is the substring before '|' in contig names (or full contig name if no '|').
+    """
     total = 0
+    by_sp: Dict[str, int] = defaultdict(int)
+    cur_sp: Optional[str] = None
     with open(ref_fa, "rt") as fh:
         for ln in fh:
-            if not ln.startswith(">"):
-                total += len(ln.strip())
-    return total
+            if ln.startswith(">"):
+                hdr = ln[1:].strip().split()[0]
+                cur_sp = hdr.split("|", 1)[0] if "|" in hdr else hdr
+            else:
+                n = len(ln.strip())
+                total += n
+                if cur_sp is not None:
+                    by_sp[cur_sp] += n
+    return total, dict(by_sp)
+
+
+def parse_manifest(path: str) -> Dict[str, str]:
+    """Parse a mix_pod5.py manifest (.tsv or .tsv.gz) and return {read_id: species}."""
+    opener = gzip.open if path.endswith(".gz") else open
+    read_to_sp: Dict[str, str] = {}
+    with opener(path, "rt") as fh:
+        header = None
+        sp_idx = 0
+        rid_idx = 1
+        for ln in fh:
+            if not ln.strip() or ln.startswith("#"):
+                continue
+            parts = ln.rstrip("\n").split("\t")
+            if header is None:
+                header = parts
+                if "species" in header and "read_id" in header:
+                    sp_idx = header.index("species")
+                    rid_idx = header.index("read_id")
+                    continue
+                # Fallback: headerless 2-col TSV (read_id\tspecies or species\tread_id not assumed -> error)
+                sys.exit(
+                    f"ERROR: Manifest {path} header must contain 'species' and 'read_id' columns "
+                    f"(got: {header})."
+                )
+            if len(parts) > max(sp_idx, rid_idx):
+                read_to_sp[parts[rid_idx]] = parts[sp_idx]
+    return read_to_sp
 
 
 def parse_gfa(path: str):
@@ -131,26 +172,82 @@ def _query_adjacent(h1, h2, max_qgap: int = 1500) -> bool:
     return -max_ov <= qgap <= max_qgap
 
 
+def _make_is_circ(circular: bool, circular_contigs: Optional[set]):
+    if circular_contigs:
+        return lambda c: c in circular_contigs
+    if circular:
+        return lambda c: True
+    return lambda c: False
+
+
+def _count_spanning_reads(
+    intervals: List[Tuple[int, int, str]],
+    breakpoints: List[int],
+    margin: int = 500,
+) -> Dict[int, set]:
+    """Return map x -> set of distinct read IDs with an interval covering [x-margin, x+margin]."""
+    if not breakpoints or not intervals:
+        return {x: set() for x in breakpoints}
+    iv_sorted = sorted(intervals, key=lambda t: t[0])
+    bps = sorted(set(breakpoints))
+    heap: List[Tuple[int, str]] = []
+    active: Counter = Counter()
+    out: Dict[int, set] = {}
+    i = 0
+    n = len(iv_sorted)
+    for x in bps:
+        lo = x - margin
+        hi = x + margin
+        while i < n and iv_sorted[i][0] <= lo:
+            rs, re, q = iv_sorted[i]
+            if re >= hi:
+                heapq.heappush(heap, (re, q))
+                active[q] += 1
+            i += 1
+        while heap and heap[0][0] < hi:
+            _re, q = heapq.heappop(heap)
+            active[q] -= 1
+            if active[q] <= 0:
+                del active[q]
+        out[x] = set(active.keys())
+    return out
+
+
 def parse_paf(
     path: str,
     wanted: set,
     min_bl: int = 500,
     tol: int = 1000,
     circular: bool = False,
+    circular_contigs: Optional[set] = None,
     min_sv_support: int = 3,
+    min_sv_frac: float = 0.30,
+    max_sv_del: int = 250000,
 ):
-    """Load both-strand truth alignments for wanted reads and synthesize consensus SV/wrap composites.
+    """Load both-strand truth alignments for wanted reads and synthesize shared consensus SV/wrap composites.
+
+    Consensus sample deletions are discovered once across ALL non-secondary alignments in the truth PAF
+    (independent of which assembly is being scored), requiring both >= min_sv_support distinct split reads
+    and split-read fraction >= min_sv_frac relative to intact reads spanning the deletion breakpoints.
+
     Hit tuple: (chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen, dels).
     """
+    is_circ = _make_is_circ(circular, circular_contigs)
     raw = defaultdict(list)
+    pri_by_read = defaultdict(list) if min_sv_support > 0 else None
+    n_recs_seen = 0
+    n_tp_seen = 0
+
     with open(path, "rt") as fh:
         for ln in fh:
             p = ln.rstrip("\n").split("\t")
             if len(p) < 12:
                 continue
-            q = p[0]
-            if q not in wanted:
+            bl = int(p[10])
+            if bl < min_bl:
                 continue
+            n_recs_seen += 1
+            q = p[0]
             qlen = int(p[1])
             qstart = int(p[2])
             qend = int(p[3])
@@ -159,66 +256,73 @@ def parse_paf(
             tlen = int(p[6])
             tstart = int(p[7])
             tend = int(p[8])
-            bl = int(p[10])
-            if bl < min_bl:
+            if q in wanted:
+                raw[q].append((chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen, ()))
+            if pri_by_read is not None:
+                is_sec = False
+                has_tp = False
+                for tag in p[12:]:
+                    if tag.startswith("tp:A:"):
+                        has_tp = True
+                        if tag == "tp:A:S":
+                            is_sec = True
+                        break
+                if has_tp:
+                    n_tp_seen += 1
+                if not is_sec:
+                    pri_by_read[q].append((chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen))
+
+    if pri_by_read is not None and n_recs_seen > 0 and n_tp_seen == 0:
+        sys.exit(
+            "ERROR: Truth PAF contains no tp:A: tags; shared consensus deletion discovery "
+            "(--min-sv-support > 0) requires minimap2 tp:A:P/S tags so secondary alignments "
+            "are excluded. Re-generate the truth PAF with tags intact or pass --min-sv-support 0."
+        )
+
+    # Step 1: Discover shared dataset-level consensus deletions from ALL non-secondary truth reads
+    confirmed_dels_by_chr: Dict[str, List[Tuple[int, int, int, float]]] = defaultdict(list)
+    if min_sv_support > 0 and pri_by_read:
+        del_cands_by_chr = defaultdict(list)
+        for q, hits in pri_by_read.items():
+            if len(hits) < 2:
                 continue
-            raw[q].append((chrom, tstart, tend, strand, bl, qlen, qstart, qend, tlen, ()))
+            hits_q = sorted(hits, key=lambda h: (h[6], h[7]))
+            nh = len(hits_q)
+            for i in range(nh):
+                h1 = hits_q[i]
+                c1, rs1, re1, st1, bl1, qlen1, qs1, qe1, tlen1 = h1
+                for j in range(i + 1, nh):
+                    h2 = hits_q[j]
+                    if h2[0] != c1 or h2[3] != st1:
+                        continue
+                    if h2[6] - qe1 > 2000:
+                        break
+                    if not _query_adjacent(h1, h2):
+                        continue
+                    c2, rs2, re2, st2, bl2, qlen2, qs2, qe2, tlen2 = h2
+                    if st1 == "+":
+                        if re1 >= rs2:
+                            continue
+                        del_s, del_e = re1, rs2
+                    else:
+                        if re2 >= rs1:
+                            continue
+                        del_s, del_e = re2, rs1
+                    del_len = del_e - del_s
+                    if del_len <= tol:
+                        continue
+                    if max_sv_del > 0 and del_len > max_sv_del:
+                        continue
+                    if tlen1 > 0 and del_len >= 0.5 * tlen1:
+                        continue
+                    del_cands_by_chr[c1].append((del_s, del_e, q))
 
-    # Step 1: Collect candidate collinear deletion splits across all wanted reads
-    # and circular origin-wrapping splits (when circular=True).
-    del_cands_by_chr = defaultdict(list)
-    origin_wraps = defaultdict(list)
-    for q, hits in raw.items():
-        if len(hits) < 2:
-            continue
-        by_q = sorted(hits, key=lambda h: (h[6], h[7]))
-        nh = len(by_q)
-        for i in range(nh):
-            h1 = by_q[i]
-            c1, rs1, re1, st1, bl1, qlen1, qs1, qe1, tlen1, _ = h1
-            for j in range(i + 1, nh):
-                h2 = by_q[j]
-                if h2[0] != c1 or h2[3] != st1:
-                    continue
-                if not _query_adjacent(h1, h2):
-                    continue
-                c2, rs2, re2, st2, bl2, qlen2, qs2, qe2, tlen2, _ = h2
-                # Circular origin wraparound
-                if circular and tlen1 > 0:
-                    if st1 == "+" and (tlen1 - re1) <= 2000 and rs2 <= 2000:
-                        comp = (c1, rs1, tlen1 + re2, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ())
-                        origin_wraps[q].append(comp)
-                        continue
-                    if st1 == "-" and rs1 <= 2000 and (tlen1 - re2) <= 2000:
-                        comp = (c1, rs2, tlen1 + re1, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ())
-                        origin_wraps[q].append(comp)
-                        continue
-                # Collinear reference deletion
-                if st1 == "+":
-                    if re1 >= rs2:
-                        continue
-                    del_s, del_e = re1, rs2
-                    rs_c, re_c = rs1, re2
-                else:
-                    if re2 >= rs1:
-                        continue
-                    del_s, del_e = re2, rs1
-                    rs_c, re_c = rs2, re1
-                del_len = del_e - del_s
-                if del_len <= tol:
-                    continue
-                if tlen1 > 0 and del_len >= 0.5 * tlen1:
-                    continue
-                del_cands_by_chr[c1].append((del_s, del_e, q, (c1, rs_c, re_c, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ((del_s, del_e),))))
-
-    # Step 2: Cluster candidate deletions per chromosome (+/- 1000 bp) and require >= min_sv_support distinct reads
-    del_composites = defaultdict(list)
-    confirmed_dels_by_chr = defaultdict(list)
-    if min_sv_support > 0:
+        # Cluster candidate deletions (+/- 1000 bp) and validate by spanning-depth share
+        cand_clusters_by_chr = {}
         for chrom, cands in del_cands_by_chr.items():
             cands.sort(key=lambda x: (x[0], x[1]))
-            clusters = []  # each: [sum_s, sum_e, count, set(reads), list((q, comp))]
-            for ds, de, q, comp in cands:
+            clusters = []  # [sum_s, sum_e, count, set(reads)]
+            for ds, de, q in cands:
                 placed = False
                 for cl in clusters:
                     ms = cl[0] / cl[2]
@@ -228,18 +332,94 @@ def parse_paf(
                         cl[1] += de
                         cl[2] += 1
                         cl[3].add(q)
-                        cl[4].append((q, comp))
                         placed = True
                         break
                 if not placed:
-                    clusters.append([ds, de, 1, {q}, [(q, comp)]])
-            for sum_s, sum_e, cnt, rset, items in clusters:
-                if len(rset) >= min_sv_support:
-                    confirmed_dels_by_chr[chrom].append((int(round(sum_s / cnt)), int(round(sum_e / cnt)), len(rset)))
-                    for q, comp in items:
-                        del_composites[q].append(comp)
+                    clusters.append([ds, de, 1, {q}])
+            kept_cl = [
+                (int(round(s / c)), int(round(e / c)), rset)
+                for s, e, c, rset in clusters
+                if len(rset) >= min_sv_support
+            ]
+            if kept_cl:
+                cand_clusters_by_chr[chrom] = kept_cl
 
-    # Step 3: Filter primary/secondary hits as before and append confirmed SV / circular-wrap composites
+        if cand_clusters_by_chr:
+            # Build per-chromosome intact-alignment interval lists for sweep-line breakpoint depth
+            ivs_by_chr: Dict[str, List[Tuple[int, int, str]]] = defaultdict(list)
+            for q, hits in pri_by_read.items():
+                for h in hits:
+                    c = h[0]
+                    if c in cand_clusters_by_chr and (h[2] - h[1]) >= 1000:
+                        ivs_by_chr[c].append((h[1], h[2], q))
+            for chrom, cl_list in cand_clusters_by_chr.items():
+                bps = []
+                for cds, cde, _rset in cl_list:
+                    bps.append(cds)
+                    bps.append(cde)
+                span_map = _count_spanning_reads(ivs_by_chr.get(chrom, []), bps, margin=500)
+                for cds, cde, rset in cl_list:
+                    n_sv = len(rset)
+                    ref_l = len(span_map[cds] - rset)
+                    ref_r = len(span_map[cde] - rset)
+                    ref_span = max(ref_l, ref_r)
+                    sv_frac = n_sv / float(n_sv + ref_span) if (n_sv + ref_span) > 0 else 1.0
+                    if sv_frac >= min_sv_frac:
+                        confirmed_dels_by_chr[chrom].append((cds, cde, n_sv, sv_frac))
+        pri_by_read.clear()
+
+    # Step 2: Synthesize composite placements for wanted reads matching confirmed deletions or circular wraps
+    del_composites = defaultdict(list)
+    origin_wraps = defaultdict(list)
+    for q, hits in raw.items():
+        if len(hits) < 2:
+            continue
+        hits_q = sorted(hits, key=lambda h: (h[6], h[7]))
+        nh = len(hits_q)
+        for i in range(nh):
+            h1 = hits_q[i]
+            c1, rs1, re1, st1, bl1, qlen1, qs1, qe1, tlen1, _ = h1
+            circ_c1 = is_circ(c1) and tlen1 > 0
+            dels_c1 = confirmed_dels_by_chr.get(c1, ())
+            if not circ_c1 and not dels_c1:
+                continue
+            for j in range(i + 1, nh):
+                h2 = hits_q[j]
+                if h2[0] != c1 or h2[3] != st1:
+                    continue
+                if h2[6] - qe1 > 2000:
+                    break
+                if not _query_adjacent(h1, h2):
+                    continue
+                c2, rs2, re2, st2, bl2, qlen2, qs2, qe2, tlen2, _ = h2
+                if circ_c1:
+                    if st1 == "+" and (tlen1 - re1) <= 2000 and rs2 <= 2000:
+                        comp = (c1, rs1, tlen1 + re2, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ())
+                        origin_wraps[q].append(comp)
+                        continue
+                    if st1 == "-" and rs1 <= 2000 and (tlen1 - re2) <= 2000:
+                        comp = (c1, rs2, tlen1 + re1, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ())
+                        origin_wraps[q].append(comp)
+                        continue
+                if dels_c1:
+                    if st1 == "+":
+                        if re1 >= rs2:
+                            continue
+                        del_s, del_e = re1, rs2
+                        rs_c, re_c = rs1, re2
+                    else:
+                        if re2 >= rs1:
+                            continue
+                        del_s, del_e = re2, rs1
+                        rs_c, re_c = rs2, re1
+                    for cds, cde, _nsv, _frac in dels_c1:
+                        if abs(del_s - cds) <= 1000 and abs(del_e - cde) <= 1000:
+                            del_composites[q].append(
+                                (c1, rs_c, re_c, st1, bl1 + bl2, qlen1, qs1, qe2, tlen1, ((cds, cde),))
+                            )
+                            break
+
+    # Step 3: Filter primary/secondary hits and append confirmed SV / circular-wrap composites
     maps = {}
     for q, hits in raw.items():
         max_bl = max(h[4] for h in hits)
@@ -249,7 +429,6 @@ def parse_paf(
             kept = list(hits)
         extras = del_composites.get(q, []) + origin_wraps.get(q, [])
         if extras:
-            # Deduplicate composites by (chrom, rs, re, strand)
             seen = {(h[0], h[1], h[2], h[3]) for h in kept}
             for comp in extras:
                 key = (comp[0], comp[1], comp[2], comp[3])
@@ -258,7 +437,6 @@ def parse_paf(
                     seen.add(key)
         maps[q] = kept
     return maps, confirmed_dels_by_chr
-
 
 def estimate_bp_scale(unitigs, maps) -> float:
     """Median ratio of truth bp to GFA units on cleanly unclipped reads (falls back to all reads)."""
@@ -361,6 +539,7 @@ def count_unitig_breakpoints(
     path, maps, mapped_flags: List[bool],
     tol: int, alpha: float, global_scale: float,
     dist_slack: float, dist_tol: int, circular: bool = False,
+    circular_contigs: Optional[set] = None,
 ) -> int:
     """Stateful Viterbi minimum-breakpoint count across consecutive mapped reads in a unitig.
 
@@ -368,6 +547,7 @@ def count_unitig_breakpoints(
     so repeat-mediated fold-backs or translocations cannot teleport across strands/loci inside
     a multi-mapping read for free.
     """
+    is_circ = _make_is_circ(circular, circular_contigs)
     mapped_indices = [i for i, m in enumerate(mapped_flags) if m]
     if len(mapped_indices) < 2:
         return 0
@@ -395,7 +575,7 @@ def count_unitig_breakpoints(
             for ck, rsk, rek, dk, pk, svk, sk, clen in active_k:
                 if ck != cj or dk != dj:
                     continue
-                shifts = (0, clen, -clen) if (circular and clen > 0) else (0,)
+                shifts = (0, clen, -clen) if (is_circ(ck) and clen > 0) else (0,)
                 ok = False
                 for sh in shifts:
                     if transition_ok(
@@ -412,7 +592,7 @@ def count_unitig_breakpoints(
     return min(prev_cost)
 
 
-def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, dist_slack, dist_tol):
+def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, dist_slack, dist_tol, is_circ=None):
     anchors = []
     for idx, (off, r, ust, _cl, ts, te) in enumerate(path):
         if r not in maps:
@@ -421,7 +601,9 @@ def _run_dp_for_cut(path, maps, mapped_flags, d, cut, tol, alpha, global_scale, 
             flip = (ust != rst)
             if flip != (d == -1):
                 continue
-            if cut > 0 and clen > 0:
+            if cut > 0:
+                if not (is_circ is not None and is_circ(chrom) and clen > 0):
+                    continue
                 span = re - rs
                 rs_s = (rs - cut) % clen
                 re_s = rs_s + span
@@ -501,6 +683,7 @@ def best_chain_method1(
     path, maps,
     tol: int = 1000, alpha: float = 1.25, global_scale: float = 1.0,
     dist_slack: float = 0.25, dist_tol: int = 2000, circular: bool = False,
+    circular_contigs: Optional[set] = None,
 ):
     """
     Find longest collinear, strand- and distance-consistent chain in `path` over d in {+1, -1}.
@@ -513,14 +696,15 @@ def best_chain_method1(
     if n_mapped == 0:
         return 0, "*", [], [], 0, n_unmapped, 0, 0
 
+    is_circ = _make_is_circ(circular, circular_contigs)
     cuts = [0]
-    if circular:
+    if circular or circular_contigs:
         mapped_idxs = [i for i, m in enumerate(mapped_flags) if m]
         cand_cuts = set([0])
         for mi in (mapped_idxs[0], mapped_idxs[len(mapped_idxs) // 2], mapped_idxs[-1]):
             h = max(maps[path[mi][1]], key=lambda x: x[4])
             clen = h[8]
-            if clen > 0:
+            if is_circ(h[0]) and clen > 0:
                 cand_cuts.add((h[1] - 5000) % clen)
                 cand_cuts.add((h[2] + 5000) % clen)
                 cand_cuts.add(clen // 2)
@@ -535,7 +719,8 @@ def best_chain_method1(
     for d in (+1, -1):
         for cut in cuts:
             k_val, c_val, nodes, used_cut = _run_dp_for_cut(
-                path, maps, mapped_flags, d, cut, tol, alpha, global_scale, dist_slack, dist_tol
+                path, maps, mapped_flags, d, cut, tol, alpha, global_scale, dist_slack, dist_tol,
+                is_circ=is_circ,
             )
             if k_val > best_k:
                 best_k = k_val
@@ -573,7 +758,7 @@ def best_chain_method1(
         raw_spans.append((cur_s, cur_e, cur_dels))
 
         for s, e, dels in raw_spans:
-            if best_cut > 0 and clen > 0:
+            if best_cut > 0 and is_circ(best_chr) and clen > 0:
                 if e - s >= clen:
                     base_ivs = [(0, clen)]
                 else:
@@ -587,7 +772,7 @@ def best_chain_method1(
                 base_ivs = [(s, e)]
             eff_ivs = _subtract_intervals(base_ivs, dels)
             slen = sum(ie - is_ for is_, ie in eff_ivs)
-            if circular and clen > 0 and slen > clen:
+            if is_circ(best_chr) and clen > 0 and slen > clen:
                 slen = clen
             spans_for_len.append((best_chr, 0, slen))
             for is_, ie in eff_ivs:
@@ -595,12 +780,14 @@ def best_chain_method1(
 
     nc_misplaced = n_mapped - best_k
     n_breaks = count_unitig_breakpoints(
-        path, maps, mapped_flags, tol, alpha, global_scale, dist_slack, dist_tol, circular=circular
+        path, maps, mapped_flags, tol, alpha, global_scale, dist_slack, dist_tol,
+        circular=circular, circular_contigs=circular_contigs,
     )
     return best_k, best_chr, spans_for_len, cov_intervals, n_mapped, n_unmapped, nc_misplaced, n_breaks
 
 
-def adj_pair_stats(unitigs, maps, tol: int = 1000, circular: bool = False):
+def adj_pair_stats(unitigs, maps, tol: int = 1000, circular: bool = False, circular_contigs: Optional[set] = None):
+    is_circ = _make_is_circ(circular, circular_contigs)
     tot_adj = ov_ok = tol_ok = 0
     for rows in unitigs.values():
         if len(rows) < 3:
@@ -618,7 +805,7 @@ def adj_pair_stats(unitigs, maps, tol: int = 1000, circular: bool = False):
                     d2 = -1 if (st2 != rst2) else +1
                     if c1 != c2 or d1 != d2:
                         continue
-                    shifts = (0, clen, -clen) if (circular and clen > 0) else (0,)
+                    shifts = (0, clen, -clen) if (is_circ(c1) and clen > 0) else (0,)
                     for sh in shifts:
                         ss2, ee2 = s2 + sh, e2 + sh
                         if d1 == +1:
@@ -683,7 +870,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     p.add_argument("--dist-slack", type=float, default=0.25, help="Relative slack comparing delta_ref vs delta_utg (-1 disables) [0.25]")
     p.add_argument("--dist-tol", type=int, default=2000, help="Additive tolerance in bp for delta_ref vs delta_utg [2000]")
     p.add_argument("--min-sv-support", type=int, default=3, help="Min distinct split reads supporting a sample deletion to allow traversal (0 disables) [3]")
-    p.add_argument("--circular", action="store_true", help="Allow circular origin wraparound (for circular bacterial chromosomes)")
+    p.add_argument("--min-sv-frac", type=float, default=0.30, help="Min fraction of spanning reads supporting a sample deletion [0.30]")
+    p.add_argument("--max-sv-del", type=int, default=250000, help="Max sample deletion size in bp for split-read traversal (0 disables) [250000]")
+    p.add_argument("--circular", action="store_true", help="Allow circular origin wraparound on all contigs (for single circular chromosomes)")
+    p.add_argument("--circular-contigs", default=None, help="Comma-separated circular contig names (or @file, one per line) for mixed linear/circular refs")
+    p.add_argument("--per-species", action="store_true", help="Report per-species assembly metrics (grouped by 'SPECIES|' contig prefix)")
+    p.add_argument("--manifest", default=None, help="mix_pod5.py manifest (.tsv/.tsv.gz) for alignment-independent cross-species chimeric unitig counts")
     p.add_argument("--summary-only", action="store_true", help="Print only the summary line (omit per-unitig table)")
     args = p.parse_args(argv)
 
@@ -691,17 +883,49 @@ def main(argv: Optional[List[str]] = None) -> None:
     if not unitigs:
         sys.exit("No a lines found in the GFA; nothing to score.")
 
+    circ_set = None
+    if args.circular_contigs:
+        if args.circular_contigs.startswith("@"):
+            with open(args.circular_contigs[1:], "rt") as cfh:
+                circ_set = {ln.strip().split()[0] for ln in cfh if ln.strip() and not ln.startswith("#")}
+        else:
+            circ_set = {x.strip() for x in args.circular_contigs.split(",") if x.strip()}
+
     wanted = {r for path in unitigs.values() for (_off, r, _st, _cl, _ts, _te) in path}
     maps, _confirmed_dels = parse_paf(
-        args.paf, wanted, tol=args.tol, circular=args.circular, min_sv_support=args.min_sv_support
+        args.paf, wanted, tol=args.tol, circular=args.circular,
+        circular_contigs=circ_set, min_sv_support=args.min_sv_support,
+        min_sv_frac=args.min_sv_frac,
+        max_sv_del=args.max_sv_del,
     )
     global_scale = estimate_bp_scale(unitigs, maps)
-    ref_len = parse_ref_len(args.ref) if args.ref else args.ref_len
+    ref_len_by_sp: Dict[str, int] = {}
+    if args.ref:
+        ref_len, ref_len_by_sp = parse_ref_lens(args.ref)
+    else:
+        ref_len = args.ref_len
 
     all_n = all_k = all_mapped = nc_unmap = nc_misplaced = all_breaks = 0
     n_utg = n_good80 = n_good95 = n_utg_m3 = 0
     cov_by_chr: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
     coherent_spans: List[int] = []
+
+    # Per-species accumulators (used when --per-species is set)
+    sp_stats = defaultdict(lambda: {
+        "n_utg": 0, "gfa_tot": 0, "all_n": 0, "all_k": 0, "all_mapped": 0,
+        "nc_u": 0, "nc_m": 0, "bp": 0, "u_m3": 0, "g80": 0, "g95": 0,
+        "cov_by_chr": defaultdict(list), "spans": [],
+    })
+    # Contig length fallback from PAF when --ref is omitted
+    paf_tlen_by_chr: Dict[str, int] = {}
+    if args.per_species and not ref_len_by_sp:
+        for hits in maps.values():
+            for h in hits:
+                if h[8] > paf_tlen_by_chr.get(h[0], 0):
+                    paf_tlen_by_chr[h[0]] = h[8]
+        for c, cl in paf_tlen_by_chr.items():
+            sp = c.split("|", 1)[0] if "|" in c else c
+            ref_len_by_sp[sp] = ref_len_by_sp.get(sp, 0) + cl
 
     if not args.summary_only:
         print("unitig\tchr\tn\tk\tR\tunmapped\tmisplaced\tbreaks\tn_spans\tcoh_span")
@@ -713,7 +937,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         k, chr_best, spans_len, cov_ivs, n_m, u_nc, m_nc, n_bp = best_chain_method1(
             path, maps,
             tol=args.tol, alpha=args.alpha, global_scale=global_scale,
-            dist_slack=args.dist_slack, dist_tol=args.dist_tol, circular=args.circular,
+            dist_slack=args.dist_slack, dist_tol=args.dist_tol,
+            circular=args.circular, circular_contigs=circ_set,
         )
         R = k / n if n else 0.0
         span_len = sum(e - s for (_c, s, e) in spans_len)
@@ -737,9 +962,31 @@ def main(argv: Optional[List[str]] = None) -> None:
         for _c, s, e in spans_len:
             coherent_spans.append(e - s)
 
+        if args.per_species and chr_best != "*":
+            sp = chr_best.split("|", 1)[0] if "|" in chr_best else chr_best
+            st = sp_stats[sp]
+            st["n_utg"] += 1
+            st["gfa_tot"] += utg_lens.get(utg, 0)
+            st["all_n"] += n
+            st["all_k"] += k
+            st["all_mapped"] += n_m
+            st["nc_u"] += u_nc
+            st["nc_m"] += m_nc
+            st["bp"] += n_bp
+            if m_nc >= 3:
+                st["u_m3"] += 1
+            if R >= 0.80:
+                st["g80"] += 1
+            if R >= 0.95:
+                st["g95"] += 1
+            for c, s, e in cov_ivs:
+                st["cov_by_chr"][c].append((s, e))
+            for _c, s, e in spans_len:
+                st["spans"].append(e - s)
+
     coh_all = (all_k / all_n) if all_n else 0.0
     coh_map = (all_k / all_mapped) if all_mapped else 0.0
-    tot_adj, ov_ok, _tol_ok = adj_pair_stats(unitigs, maps, tol=args.tol, circular=args.circular)
+    tot_adj, ov_ok, _tol_ok = adj_pair_stats(unitigs, maps, tol=args.tol, circular=args.circular, circular_contigs=circ_set)
     adj_ov_pct = (100.0 * ov_ok / tot_adj) if tot_adj else 0.0
     n_ctg, tot_gfa, max_gfa, n50_gfa, aun_gfa = n50_aun(list(utg_lens.values()))
     _, _, max_coh, n50_coh, _ = n50_aun(coherent_spans)
@@ -757,6 +1004,75 @@ def main(argv: Optional[List[str]] = None) -> None:
         f"coh={coh_all:.3f} (map={coh_map:.3f}, nc:u={nc_unmap:3d}/m={nc_misplaced:3d}, bp={all_breaks:3d}, u>=3m={n_utg_m3:2d}, >=.8:{n_good80:2d}/{n_utg:2d}, >=.95:{n_good95:2d}/{n_utg:2d}) | "
         f"adj<=0:{adj_ov_pct:5.1f}% | {cov_str}tMax={max_coh/1e3:6.1f}k tN50={n50_coh/1e3:5.1f}k"
     )
+
+    if args.per_species:
+        all_sps = sorted(set(ref_len_by_sp.keys()) | set(sp_stats.keys()))
+        for sp in all_sps:
+            st = sp_stats[sp]
+            sp_ref = ref_len_by_sp.get(sp, 0)
+            sp_coh = (st["all_k"] / st["all_n"]) if st["all_n"] else 0.0
+            sp_map = (st["all_k"] / st["all_mapped"]) if st["all_mapped"] else 0.0
+            sp_cov_bp = merge_len(st["cov_by_chr"])
+            _, _, sp_max, sp_n50, _ = n50_aun(st["spans"])
+            if sp_ref:
+                sp_aung = sum(l * l for l in st["spans"]) / float(sp_ref)
+                sp_cov_s = f"ref={sp_ref/1e6:6.2f}M cov={100.0 * sp_cov_bp / sp_ref:5.1f}% auNG={sp_aung/1e3:6.1f}k "
+            else:
+                sp_cov_s = ""
+            print(
+                f"SPECIES | {sp:20s} | utg={st['n_utg']:3d} gfa={st['gfa_tot']/1e6:5.2f}M | "
+                f"coh={sp_coh:.3f} (map={sp_map:.3f}, nc:u={st['nc_u']:3d}/m={st['nc_m']:3d}, bp={st['bp']:3d}, u>=3m={st['u_m3']:2d}) | "
+                f"{sp_cov_s}tMax={sp_max/1e3:6.1f}k tN50={sp_n50/1e3:5.1f}k"
+            )
+
+    if args.manifest:
+        read_to_sp = parse_manifest(args.manifest)
+        ge3_tot = ge3_chim = ge3_gfa_tot = ge3_gfa_chim = 0
+        ge2_tot = ge2_chim = ge2_gfa_tot = ge2_gfa_chim = 0
+        ge3_labeled_reads = ge3_maj_reads = ge3_unlabeled = 0
+        chim_pairs: Counter = Counter()
+        for utg, path in sorted(unitigs.items()):
+            n = len(path)
+            if n < 2:
+                continue
+            sp_counts: Counter = Counter()
+            n_unlab = 0
+            for _off, r, _st, _cl, _ts, _te in path:
+                sp = read_to_sp.get(r)
+                if sp is not None:
+                    sp_counts[sp] += 1
+                else:
+                    n_unlab += 1
+            is_chim = len(sp_counts) >= 2
+            ulen = utg_lens.get(utg, 0)
+            ge2_tot += 1
+            ge2_gfa_tot += ulen
+            if is_chim:
+                ge2_chim += 1
+                ge2_gfa_chim += ulen
+            if n >= 3:
+                ge3_tot += 1
+                ge3_gfa_tot += ulen
+                ge3_labeled_reads += sum(sp_counts.values())
+                ge3_maj_reads += max(sp_counts.values()) if sp_counts else 0
+                ge3_unlabeled += n_unlab
+                if is_chim:
+                    ge3_chim += 1
+                    ge3_gfa_chim += ulen
+                    pair_key = "+".join(sorted(sp_counts.keys()))
+                    chim_pairs[pair_key] += 1
+        chim_utg_pct = (100.0 * ge3_chim / ge3_tot) if ge3_tot else 0.0
+        chim_bp_pct = (100.0 * ge3_gfa_chim / ge3_gfa_tot) if ge3_gfa_tot else 0.0
+        purity = (ge3_maj_reads / ge3_labeled_reads) if ge3_labeled_reads else 0.0
+        min_reads = ge3_labeled_reads - ge3_maj_reads
+        pairs_str = ",".join(f"{k}:{v}" for k, v in chim_pairs.most_common()) if chim_pairs else "none"
+        print(
+            f"MANIFEST_CHIMERAS | utg>=3_chim={ge3_chim}/{ge3_tot} ({chim_utg_pct:.2f}%) "
+            f"chim_gfa={ge3_gfa_chim/1e6:.2f}M/{ge3_gfa_tot/1e6:.2f}M ({chim_bp_pct:.2f}%) | "
+            f"utg>=2_chim={ge2_chim}/{ge2_tot} | "
+            f"label_purity={purity:.4f} (minority={min_reads}/{ge3_labeled_reads}, unlabeled={ge3_unlabeled}) | "
+            f"pairs={pairs_str}"
+        )
 
 
 if __name__ == "__main__":
