@@ -801,7 +801,13 @@ void ri_idx_dump(FILE* idx_file, const ri_idx_t* ri){
 
 	pars[0] = ri->w, pars[1] = ri->e, pars[2] = ri->n, pars[3] = ri->q, pars[4] = ri->k, pars[5] = ri->n_seq, pars[6] = ri->flag;
 	
-	fwrite(RI_IDX_MAGIC, 1, RI_IDX_MAGIC_BYTE, idx_file);
+	if (ri->flag & RI_I_V25_HDR_FLAGS) {
+		uint32_t fmt_ver = RI_IDX_FORMAT_VERSION;
+		fwrite(RI_IDX_MAGIC_V25, 1, RI_IDX_MAGIC_V25_BYTE, idx_file);
+		fwrite(&fmt_ver, sizeof(uint32_t), 1, idx_file);
+	} else {
+		fwrite(RI_IDX_MAGIC, 1, RI_IDX_MAGIC_BYTE, idx_file);
+	}
 	fwrite(pars, sizeof(uint32_t), 7, idx_file);
 	fwrite(&ri->diff, sizeof(int), 1, idx_file);
 	fwrite(&ri->fine_min, sizeof(float), 1, idx_file);
@@ -905,13 +911,26 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 	ri_idx_t* ri;
 	uint64_t sum_len = 0;
 
-	char magic[RI_IDX_MAGIC_BYTE];
+	char magic[RI_IDX_MAGIC_V25_BYTE];
   	uint32_t i;
+	int pars[7];
 
 	if (fread(magic, 1, RI_IDX_MAGIC_BYTE, idx_file) != RI_IDX_MAGIC_BYTE) return 0;
-	if (strncmp(magic, RI_IDX_MAGIC, RI_IDX_MAGIC_BYTE) != 0) return 0;
-	int pars[7];
-	fread(&pars[0], sizeof(int), 7, idx_file);
+	if (strncmp(magic, RI_IDX_MAGIC, RI_IDX_MAGIC_BYTE) == 0) {
+		if (fread(&pars[0], sizeof(int), 7, idx_file) != 7) return 0;
+		if (pars[6] & RI_I_V25_HDR_FLAGS)
+			fprintf(stderr, "[W::%s] loading pre-RH2p5 extended index (magic RI2); consider rebuilding with v2.5\n", __func__);
+	} else {
+		uint32_t fmt_ver = 0;
+		if (fread(magic + RI_IDX_MAGIC_BYTE, 1, RI_IDX_MAGIC_V25_BYTE - RI_IDX_MAGIC_BYTE, idx_file) != (RI_IDX_MAGIC_V25_BYTE - RI_IDX_MAGIC_BYTE)) return 0;
+		if (strncmp(magic, RI_IDX_MAGIC_V25, RI_IDX_MAGIC_V25_BYTE) != 0) return 0;
+		if (fread(&fmt_ver, sizeof(uint32_t), 1, idx_file) != 1) return 0;
+		if (fmt_ver != RI_IDX_FORMAT_VERSION) {
+			fprintf(stderr, "[E::%s] unsupported RH2p5 index format version %u (expected %u)\n", __func__, fmt_ver, RI_IDX_FORMAT_VERSION);
+			return 0;
+		}
+		if (fread(&pars[0], sizeof(int), 7, idx_file) != 7) return 0;
+	}
 
 	int diff;
 	float fine_min, fine_max, fine_range;
@@ -1307,7 +1326,7 @@ int64_t ri_idx_is_idx(const char* fn){
 
 	int fd, is_idx = 0;
 	int64_t ret, off_end;
-	char magic[RI_IDX_MAGIC_BYTE];
+	char magic[RI_IDX_MAGIC_V25_BYTE];
 
 	if (strcmp(fn, "-") == 0) return 0; // read from pipe; not an index
 	fd = open(fn, O_RDONLY);
@@ -1319,8 +1338,9 @@ int64_t ri_idx_is_idx(const char* fn){
 	if ((off_end = lseek(fd, 0, SEEK_END)) >= RI_IDX_MAGIC_BYTE) {
 		lseek(fd, 0, SEEK_SET);
 #endif // WIN32
-		ret = read(fd, magic, RI_IDX_MAGIC_BYTE);
-		if (ret == RI_IDX_MAGIC_BYTE && strncmp(magic, RI_IDX_MAGIC, RI_IDX_MAGIC_BYTE) == 0)
+		ret = read(fd, magic, RI_IDX_MAGIC_V25_BYTE);
+		if ((ret == RI_IDX_MAGIC_V25_BYTE && strncmp(magic, RI_IDX_MAGIC_V25, RI_IDX_MAGIC_V25_BYTE) == 0) ||
+		    (ret >= RI_IDX_MAGIC_BYTE && strncmp(magic, RI_IDX_MAGIC, RI_IDX_MAGIC_BYTE) == 0))
 			is_idx = 1;
 	}
 	close(fd);

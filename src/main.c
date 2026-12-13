@@ -1120,6 +1120,14 @@ int main(int argc, char *argv[])
 			|| live_mode
 #endif
 		) ri_mapopt_update(&opt, ri);
+		if (idx_rdr->is_idx && (argc != o.ind + 1
+#ifndef NGRPCRH
+			|| live_mode
+#endif
+		) && ((ri->flag & RI_I_PERSISTENCE) != (ipt.flag & RI_I_PERSISTENCE))) {
+			fprintf(stderr, "[W::%s] index was built with %s segmentation, which differs from the selected preset (%s); mapping will follow the index segmentation mode (use a matching -x preset, e.g. -x r10-ttest/-x r9 for legacy RI2 indexes or -x r10/-x r10large for RH2p5 indexes)\n",
+			        __func__, (ri->flag & RI_I_PERSISTENCE) ? "persistence" : "t-test", (ipt.flag & RI_I_PERSISTENCE) ? "persistence" : "t-test");
+		}
 		if (ri_verbose >= 3) ri_idx_stat(ri);
 		if (opt.flag & RI_M_SEQUENCEUNTIL) {
 			if (ri_su_validate_opts(opt.t_threshold, opt.su_min_abund, opt.su_alpha,

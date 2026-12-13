@@ -5,8 +5,12 @@
 #include "roptions.h"
 #include "rsig.h"
 
-#define RI_IDX_MAGIC   "RI2"
-#define RI_IDX_MAGIC_BYTE 3
+#define RI_IDX_MAGIC          "RI2"
+#define RI_IDX_MAGIC_BYTE     3
+#define RI_IDX_MAGIC_V25      "RH2p5"
+#define RI_IDX_MAGIC_V25_BYTE 5
+#define RI_IDX_FORMAT_VERSION 1u
+#define RI_I_V25_HDR_FLAGS    (RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_REFSTAT)
 
 #ifdef __cplusplus
 extern "C" {
