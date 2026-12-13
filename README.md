@@ -237,13 +237,13 @@ rawhash2 -x r10 --disable-adaptive --peaks-file peaks_refined.tsv -t 32 ref.ind 
 
 ## Sequence Until (Real-Time Abundance Estimation)
 
-Sequence Until monitors per-taxon relative abundance online and stops once every taxon either meets the target simultaneous confidence-interval precision (`--su-rel-tol`, default `0.20`) or has its upper confidence bound below the abundance floor (`--su-min-abund`, default `0.01`), guarded against non-stationary mapped composition drift by a split-half test (`--su-drift-alpha`, default `0.01`). Note: Sequence Until assumes the major organisms present in the sample are represented in the reference index and requires a single-part index. Reference contigs formatted as `TAXON|contig` are automatically grouped by taxon (or supply `--taxon-map contig_to_taxon.tsv`).
+Sequence Until monitors per-taxon relative abundance online and stops once every taxon either meets the target simultaneous confidence-interval precision (`--su-rel-tol`, default `0.20`) or has its upper confidence bound below the abundance floor (`--su-min-abund`, default `0.01`), screened for non-stationary mapped composition drift by a split-half test (`--su-drift-alpha`, default `0.01`). Note: Sequence Until operates on single-pass streaming runs, assumes the major organisms present in the sample are represented in the reference index, and requires a single-part index; `--su-unit reads` is the primary validated mode (`--su-unit samples` is experimental). Reference contigs formatted as `TAXON|contig` are automatically grouped by taxon (or supply `--taxon-map contig_to_taxon.tsv`).
 
 ```bash
 rawhash2 -x r10large -t 32 --sequence-until ref.ind pod5_files/ > mapping.paf
 ```
 
-Key parameters: `--su-rel-tol` (`0.20`), `--su-min-abund` (`0.01`), `--su-alpha` (`0.05`), `--su-drift-alpha` (`0.01`), `--su-unit` (`reads` or `samples`), `--taxon-map`, `--test-frequency` (`500`), `--min-reads` (`1000`).
+Key parameters: `--su-rel-tol` (`0.20`), `--su-min-abund` (`0.01`), `--su-alpha` (`0.05`), `--su-drift-alpha` (`0.01`), `--su-unit` (`reads` [default] or `samples` [experimental]), `--taxon-map`, `--test-frequency` (`500`), `--min-reads` (`1000`).
 
 ## Rawsamble (All-vs-All Overlapping for *De Novo* Assembly)
 

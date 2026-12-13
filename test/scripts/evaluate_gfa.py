@@ -879,6 +879,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     p.add_argument("--summary-only", action="store_true", help="Print only the summary line (omit per-unitig table)")
     args = p.parse_args(argv)
 
+    if args.circular and args.per_species and not args.circular_contigs:
+        print("[WARNING] --circular treats all contigs as circular; for mixed linear/circular metagenomes prefer --circular-contigs.", file=sys.stderr)
+
     utg_lens, unitigs = parse_gfa(args.gfa)
     if not unitigs:
         sys.exit("No a lines found in the GFA; nothing to score.")

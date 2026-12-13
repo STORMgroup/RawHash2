@@ -125,10 +125,29 @@ def main() -> None:
     ap.add_argument("--min-anchors-per-kb", type=float, default=0.0, help="Post-filter minimum cm / (qlen/1000) [0.0]")
     ap.add_argument("--chunk-size", type=int, default=4000, help="Adaptive chunk size in samples for pore-time model [4000]")
     ap.add_argument("--eject-species", default=None, help="Optional species name to eject on map (computes pore-time reduction)")
+    ap.add_argument("--exclude-ids", default=None, help="Optional file of read IDs to exclude (plain IDs or flagged_label_contradictions.tsv)")
     ap.add_argument("--active-floor", type=float, default=0.01, help="Abundance floor for max-relative-error summary [0.01]")
     args = ap.parse_args()
 
     order, meta = load_manifest(args.manifest)
+    excl_ids = set()
+    if args.exclude_ids:
+        with open(args.exclude_ids, "rt") as efh:
+            col_i = 0
+            first = True
+            for ln in efh:
+                if not ln.strip() or ln.startswith("#"):
+                    continue
+                parts = ln.rstrip("\n").split("\t")
+                if first and "read_id" in parts:
+                    col_i = parts.index("read_id")
+                    first = False
+                    continue
+                first = False
+                if len(parts) > col_i:
+                    excl_ids.add(parts[col_i].split()[0])
+        if excl_ids:
+            order = [r for r in order if r not in excl_ids]
     p1 = parse_paf(args.paf, args.min_mapq, args.min_anchors, args.min_anchors_per_kb)
     p2 = parse_paf(args.pass2_paf, args.min_mapq, args.min_anchors, args.min_anchors_per_kb) if args.pass2_paf else None
     truth = load_truth(args.truth_paf) if args.truth_paf else None

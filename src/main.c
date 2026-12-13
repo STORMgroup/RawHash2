@@ -862,7 +862,7 @@ int main(int argc, char *argv[])
 			fprintf(fp_help, "    --su-min-abund FLOAT     abundance floor; taxa with upper CI bound below this are exempt [%g]\n", opt.su_min_abund);
 			fprintf(fp_help, "    --su-alpha FLOAT         simultaneous CI error rate across all taxa [%g]\n", opt.su_alpha);
 			fprintf(fp_help, "    --su-drift-alpha FLOAT   split-half G-test alpha (0 disables drift guard) [%g]\n", opt.su_drift_alpha);
-			fprintf(fp_help, "    --su-unit STR            weighting unit: reads (default) or samples (pore time, per-taxon var) [reads]\n");
+			fprintf(fp_help, "    --su-unit STR            weighting unit: reads (default) or samples (experimental, pore time) [reads]\n");
 			fprintf(fp_help, "    --taxon-map FILE         optional contig<TAB>taxon TSV (else auto-groups TAXON|contig prefixes)\n");
 			fprintf(fp_help, "    --test-frequency INT     evaluate stopping rule every INT processed reads [%u]\n", opt.ttest_freq);
 			fprintf(fp_help, "    --min-reads INT          min total processed reads before first check [%u]\n", opt.tmin_reads);
