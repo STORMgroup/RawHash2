@@ -143,6 +143,7 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"su-drift-alpha",		ko_required_argument,	440 },
 	{ (char*)"su-unit",				ko_required_argument,	441 },
 	{ (char*)"taxon-map",			ko_required_argument,	442 },
+	{ (char*)"uncapped-chunks",		ko_no_argument,			443 },
 	{ 0, 0, 0 }
 };
 
@@ -619,6 +620,7 @@ int main(int argc, char *argv[])
 			else { fprintf(stderr, "[ERROR] unknown --su-unit \"%s\" (expected \"reads\" or \"samples\")\n", o.arg); return 1; }
 		}
 		else if (c == 442) opt.su_taxon_map = o.arg;// --taxon-map
+		else if (c == 443) opt.max_num_chunk = 0u;// --uncapped-chunks (read whole signal chunk by chunk)
 		else if (c == 342) opt.mid_occ_frac = atof(o.arg);// --occ-frac
 		else if (c == 344) {ipt.flag |= RI_I_STORE_SIG;} // --store-sig
 		else if (c == 345) {ipt.flag |= RI_I_SIG_TARGET;} // --sig-target
@@ -836,7 +838,7 @@ int main(int argc, char *argv[])
 
 			fprintf(fp_help, "\n  Mapping & Decision:\n");
 			fprintf(fp_help, "    --chunk-size INT              raw signal samples processed per streaming chunk [%u]\n", opt.chunk_size);
-			fprintf(fp_help, "    --max-chunks INT              stop after INT chunks if still unmapped [%u]\n", opt.max_num_chunk);
+			fprintf(fp_help, "    --max-chunks INT              stop after INT chunks if still unmapped (0 = uncapped, read whole signal) [%u]\n", opt.max_num_chunk);
 			fprintf(fp_help, "    --min-mapq INT                min MAPQ to report mapping (when end floor is unset) [%d]\n", opt.min_mapq);
 			fprintf(fp_help, "    --w-threshold FLOAT           adaptive decision confidence threshold [%g]\n", opt.w_threshold);
 			fprintf(fp_help, "    --mapq-floors C1,C2,C3,END    min MAPQ required at chunks 1, 2, 3+, and read end [%d,%d,%d,%d]\n", opt.mapq_floor_c1, opt.mapq_floor_c2, opt.mapq_floor_c3, opt.mapq_floor_end);
