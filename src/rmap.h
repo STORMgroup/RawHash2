@@ -4,6 +4,7 @@
 #include "rindex.h"
 #include "rsig.h"
 #include "chain.h"
+#include <pthread.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,7 +58,13 @@ typedef struct pipeline_ms{
 	float** su_estimations;
 	uint32_t* su_c_estimations;
 	int su_stop;
+	int max_threads; /* full -t budget (for persistent tbuf & prefetch core reclaim) */
+	ri_tbuf_t **tbuf; /* persistent per-thread scratch buffers [0..max_threads-1] */
 	int64_t n_files_opened; /* files opened so far (atomic, read by prefetch thread) */
+	int64_t bytes_consumed; /* on-disk input bytes consumed so far (atomic, read by prefetch thread) */
+	int64_t cur_file_base, cur_file_size, cur_file_consumed; /* step-0 byte tracking */
+	int pf_on, pf_stop, pf_done; /* prefetch thread lifecycle (pf_stop/pf_done atomic) */
+	pthread_t pf_tid;
 } pipeline_mt;
 
 typedef struct step_ms{
