@@ -65,6 +65,7 @@ typedef struct pipeline_ms{
 	const char **fn;
 	ri_su_t *su;
 	int su_stopped; /* accessed atomically between step 0 and step 1 */
+	int64_t n_files_opened; /* files opened so far (atomic, read by prefetch thread) */
 } pipeline_mt;
 
 typedef struct step_ms{

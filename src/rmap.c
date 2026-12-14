@@ -16,6 +16,9 @@
 #include <float.h>  // for FLT_MAX
 #include <stdbool.h>
 #include <stdio.h>   // for snprintf
+#include <fcntl.h>
+#include <unistd.h>
+#include <pthread.h>
 
 #define RMAP_MAX(a, b) ((a) > (b) ? (a) : (b))
 
@@ -1336,7 +1339,8 @@ static int ri_pl_open_next(pipeline_mt *pl)
 {
 	if (pl->cur_f < pl->n_f) {
 		pl->fp = open_sig_stream(pl->f[pl->cur_f++], pl->io_n_threads);
-		return pl->fp ? 0 : -1;
+		if (pl->fp) { __atomic_fetch_add(&pl->n_files_opened, 1, __ATOMIC_RELEASE); return 0; }
+		return -1;
 	}
 	while (pl->cur_fp < pl->n_fp) {
 		if (pl->f) {
@@ -1352,7 +1356,8 @@ static int ri_pl_open_next(pipeline_mt *pl)
 		pl->n_f = fnames.n;
 		if (!fnames.n) { pl->fp = NULL; return -1; }
 		pl->fp = open_sig_stream(pl->f[pl->cur_f++], pl->io_n_threads);
-		return pl->fp ? 0 : -1;
+		if (pl->fp) { __atomic_fetch_add(&pl->n_files_opened, 1, __ATOMIC_RELEASE); return 0; }
+		return -1;
 	}
 	pl->fp = NULL;
 	return -1;
@@ -1684,6 +1689,70 @@ static void *map_worker_pipeline(void *shared,
     return 0;
 }
 
+/* ---- input read-ahead ----------------------------------------------------------------------------------
+ * pod5 files are read through mmap page faults, which on NFS can stall even with parallel decode workers,
+ * while a plain sequential read() streams files into the OS page cache at full bandwidth. This single thread
+ * walks input files in the reader's exact find_sfiles() order and read()s ahead within a bounded sliding
+ * window (RI_PREFETCH_AHEAD_FILES / RI_PREFETCH_AHEAD_BYTES). Its thread is budgeted inside -t (1 prefetch +
+ * t-1 fused workers when t > 1) so total active threads stay strictly <= -t. Output is bit-identical. */
+#define RI_PREFETCH_AHEAD_FILES 64
+#define RI_PREFETCH_AHEAD_BYTES (2LL << 30)
+
+typedef struct {
+	const char **fn;
+	int n_fn;
+	int64_t *n_opened;   /* &pipeline_mt::n_files_opened */
+	int stop;            /* set (atomically) when mapping is done */
+} ri_prefetch_t;
+
+static void *ri_prefetch_worker(void *data)
+{
+	ri_prefetch_t *pf = (ri_prefetch_t*)data;
+	const size_t buf_size = (size_t)4 << 20;
+	char *buf = (char*)malloc(buf_size);
+	int64_t idx = 0;
+	int64_t *fsize = 0; size_t m_fsize = 0;
+	int oom = 0;
+	if (!buf) return 0;
+	for (int a = 0; a < pf->n_fn && !oom && !__atomic_load_n(&pf->stop, __ATOMIC_ACQUIRE); ++a) {
+		ri_char_v names = {0,0,0};
+		find_sfiles(pf->fn[a], &names);
+		for (size_t i = 0; i < names.n; ++i, ++idx) {
+			if ((size_t)idx >= m_fsize) {
+				size_t nm = m_fsize ? m_fsize << 1 : 1024;
+				while (nm <= (size_t)idx) nm <<= 1;
+				int64_t *t = (int64_t*)realloc(fsize, nm * sizeof(int64_t));
+				if (!t) { oom = 1; break; }
+				memset(t + m_fsize, 0, (nm - m_fsize) * sizeof(int64_t));
+				fsize = t; m_fsize = nm;
+			}
+			for (;;) {
+				if (__atomic_load_n(&pf->stop, __ATOMIC_ACQUIRE)) break;
+				int64_t opened = __atomic_load_n(pf->n_opened, __ATOMIC_ACQUIRE), ahead = 0;
+				if (idx < opened - 1) break;
+				for (int64_t k = opened > 0 ? opened : 0; k < idx; ++k) ahead += fsize[k];
+				if (idx < opened + RI_PREFETCH_AHEAD_FILES && ahead <= RI_PREFETCH_AHEAD_BYTES) break;
+				usleep(10000);
+			}
+			if (__atomic_load_n(&pf->stop, __ATOMIC_ACQUIRE)) break;
+			if (idx < __atomic_load_n(pf->n_opened, __ATOMIC_ACQUIRE) - 1) continue;
+			int fd = open(names.a[i], O_RDONLY);
+			if (fd >= 0) {
+				ssize_t r;
+				while (!__atomic_load_n(&pf->stop, __ATOMIC_ACQUIRE) &&
+				       idx >= __atomic_load_n(pf->n_opened, __ATOMIC_ACQUIRE) - 1 &&
+				       (r = read(fd, buf, buf_size)) > 0)
+					fsize[idx] += r;
+				close(fd);
+			}
+		}
+		for (size_t i = 0; i < names.n; ++i) free(names.a[i]);
+		free(names.a);
+	}
+	free(fsize); free(buf);
+	return 0;
+}
+
 int ri_map_file(const ri_idx_t *idx,
 				const char *fn,
 				const ri_mapopt_t *opt,
@@ -1724,6 +1793,7 @@ int ri_map_file_frag(const ri_idx_t *idx,
 	pl.n_f = fnames.n;
 	pl.cur_fp = 1;
 	pl.cur_f = 1;
+	pl.n_files_opened = 1; /* pl.f[0] is already open */
 	pl.opt = opt, pl.ri = idx;
 	pl.su_stopped = 0;
 	pl.su = NULL;
@@ -1745,7 +1815,21 @@ int ri_map_file_frag(const ri_idx_t *idx,
 		}
 	}
 
+	ri_prefetch_t pf;
+	pthread_t pf_tid;
+	int pf_on = 0;
+	if (n_threads > 1) {
+		pf.fn = fn; pf.n_fn = n_segs; pf.n_opened = &pl.n_files_opened; pf.stop = 0;
+		pf_on = (pthread_create(&pf_tid, 0, ri_prefetch_worker, &pf) == 0);
+		if (pf_on) pl.n_threads = n_threads - 1; /* strictly <= n_threads total: 1 prefetch + (t-1) fused workers */
+	}
+
 	kt_pipeline(pl_threads, map_worker_pipeline, &pl, 3);
+
+	if (pf_on) {
+		__atomic_store_n(&pf.stop, 1, __ATOMIC_RELEASE);
+		pthread_join(pf_tid, 0);
+	}
 
 	if (pl.su) {
 		if (!pl.su->stopped) ri_su_print_summary(pl.su, stderr);
