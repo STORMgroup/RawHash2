@@ -13,6 +13,12 @@
 #include <sys/stat.h>
 #include <dirent.h>
 
+static inline uint32_t ri_sig_materialization_cap(uint32_t max_sig_len, uint64_t raw_len)
+{
+	if (max_sig_len == 0 || (uint64_t)max_sig_len > raw_len) return (uint32_t)raw_len;
+	return max_sig_len;
+}
+
 void ri_seq_to_sig(const char *str,
 				   int len,
 				   const ri_pore_t* pore,
@@ -265,8 +271,8 @@ void ri_sig_close(ri_sig_file_t *fp)
 
 	#ifndef NSLOW5RH
 	if(fp->sp){
-		slow5_free_batch(fp->slow5_batch);
-    	slow5_free_mt(fp->slow5_mt);
+		if (fp->slow5_batch) slow5_free_batch(fp->slow5_batch);
+		if (fp->slow5_mt) slow5_free_mt(fp->slow5_mt);
 		slow5_close(fp->sp);
 	}
 	#endif
@@ -282,6 +288,24 @@ ri_sig_file_t *open_sig(const char *fn, int io_n_threads)
 		return 0;
 	}
 	return fp;
+}
+
+ri_sig_file_t *open_sig_stream(const char *fn, int io_n_threads)
+{
+#ifndef NSLOW5RH
+	if (!strstr(fn, ".fast5") && !strstr(fn, ".pod5") && !strstr(fn, ".pod") && (strstr(fn, ".slow5") || strstr(fn, ".blow5"))) {
+		slow5_file_t *sp = slow5_open(fn, "r");
+		if (sp == NULL) {
+			fprintf(stderr, "ERROR: failed to open file '%s': %s\n", fn, strerror(errno));
+			return 0;
+		}
+		ri_sig_file_t *fp = (ri_sig_file_t*)calloc(1, sizeof(ri_sig_file_t));
+		fp->sp = sp;
+		fp->num_read = 1; fp->cur_read = 0;
+		return fp;
+	}
+#endif
+	return open_sig(fn, io_n_threads);
 }
 
 ri_sig_file_t **open_sigs(int n, const char **fn, int io_n_threads)
@@ -543,6 +567,106 @@ static inline void ri_read_sig_pod5(ri_sig_file_t* fp, ri_sig_t* s, int no_sig_f
 
 	ri_pod5_advance(fp);
 }
+
+static void ri_pod5_next_batch(ri_sig_file_t *fp, ri_pod5_batch_v *done)
+{
+	if (fp->batch) {
+		if (done->n == done->m) {
+			done->m = done->m ? done->m << 1 : 16;
+			done->a = (Pod5ReadRecordBatch_t**)realloc(done->a, done->m * sizeof(Pod5ReadRecordBatch_t*));
+		}
+		done->a[done->n++] = fp->batch;
+		fp->batch = NULL;
+	}
+	fp->pod5_row = fp->pod5_row_count = 0;
+	while (++fp->cur_read < fp->num_read) {
+		Pod5ReadRecordBatch_t *batch = NULL;
+		size_t batch_row_count = 0;
+		if (pod5_get_read_batch(&batch, fp->pp, fp->cur_read) != POD5_OK) {
+			fprintf(stderr, "[ERROR] failed to get pod5 read batch %d: %s -- skipping the rest of the file\n", fp->cur_read, pod5_get_error_string());
+			fp->cur_read = fp->num_read;
+			return;
+		}
+		if (pod5_get_read_batch_row_count(&batch_row_count, batch) != POD5_OK) {
+			fprintf(stderr, "[ERROR] failed to get the row count of pod5 read batch %d -- batch skipped\n", fp->cur_read);
+			pod5_free_read_batch(batch);
+			continue;
+		}
+		if (batch_row_count == 0) {
+			pod5_free_read_batch(batch);
+			continue;
+		}
+		fp->batch = batch;
+		fp->pod5_row_count = batch_row_count;
+		return;
+	}
+}
+
+int ri_pod5_next_pending(ri_sig_file_t *fp, ri_pod5_pending_t *d, ri_pod5_batch_v *done)
+{
+	int got = 0;
+	while (!got && fp->cur_read < fp->num_read) {
+		if (fp->pod5_row < fp->pod5_row_count && fp->batch) {
+			uint16_t read_table_version = 0;
+			ReadBatchRowInfo_t read_data;
+			size_t row = fp->pod5_row++;
+			if (pod5_get_read_batch_row_info_data(fp->batch, row, READ_BATCH_ROW_INFO_VERSION, &read_data, &read_table_version) != POD5_OK) {
+				fprintf(stderr, "[WARN] failed to get pod5 read row %zu: %s -- read skipped\n", row, pod5_get_error_string());
+			} else {
+				d->reader = fp->pp;
+				d->batch = fp->batch;
+				d->row = row;
+				d->num_samples = read_data.num_samples;
+				d->calibration_offset = read_data.calibration_offset;
+				d->calibration_scale = read_data.calibration_scale;
+				pod5_format_read_id(read_data.read_id, d->read_id);
+				got = 1;
+			}
+		}
+		if (fp->pod5_row >= fp->pod5_row_count) ri_pod5_next_batch(fp, done);
+	}
+	return got ? 0 : -1;
+}
+
+void ri_pod5_decode_buf(const ri_pod5_pending_t *d, ri_sig_t *s, int no_sig_filter, uint32_t max_sig_len,
+                        int16_t **i16_buf, size_t *i16_cap, float **f32_buf, size_t *f32_cap)
+{
+	uint32_t max_out = ri_sig_materialization_cap(max_sig_len, d->num_samples);
+	size_t need_i16 = (size_t)(d->num_samples ? d->num_samples : 1);
+	size_t need_f32 = (size_t)(max_out ? max_out : 1);
+	if (need_i16 > *i16_cap) {
+		size_t nc = *i16_cap ? *i16_cap : 65536;
+		while (nc < need_i16) nc <<= 1;
+		*i16_buf = (int16_t*)realloc(*i16_buf, nc * sizeof(int16_t));
+		if (!*i16_buf) { fprintf(stderr, "[ERROR] failed to grow thread-local int16 buffer\n"); exit(EXIT_FAILURE); }
+		*i16_cap = nc;
+	}
+	if (need_f32 > *f32_cap) {
+		size_t nc = *f32_cap ? *f32_cap : 65536;
+		while (nc < need_f32) nc <<= 1;
+		*f32_buf = (float*)realloc(*f32_buf, nc * sizeof(float));
+		if (!*f32_buf) { fprintf(stderr, "[ERROR] failed to grow thread-local float buffer\n"); exit(EXIT_FAILURE); }
+		*f32_cap = nc;
+	}
+	int16_t *sig = *i16_buf;
+	float *sigF = *f32_buf;
+	uint32_t l_sig = 0;
+	if (pod5_get_read_complete_signal(d->reader, d->batch, d->row, d->num_samples, sig) != POD5_OK) {
+		fprintf(stderr, "[WARN] failed to decode the signal of read %s: %s -- read kept with an empty signal\n",
+		        d->read_id, pod5_get_error_string());
+	} else {
+		float pa = 0.0f;
+		for (uint64_t i = 0; i < d->num_samples; i++) {
+			pa = (sig[i] + d->calibration_offset) * d->calibration_scale;
+			if (no_sig_filter || (pa > 30 && pa < 200)) {
+				sigF[l_sig++] = pa;
+				if (l_sig >= max_out) break;
+			}
+		}
+	}
+	s->sig = sigF;
+	s->l_sig = l_sig;
+}
 #endif
 
 #ifndef NSLOW5RH
@@ -600,6 +724,62 @@ static inline void ri_read_sig_slow5(ri_sig_file_t* fp, ri_sig_t* s, int no_sig_
 	memcpy(s->sig, sigF, l_sig*sizeof(float));
 	free(sigF);
 	// slow5_rec_free(rec);
+}
+#endif
+
+#ifndef NSLOW5RH
+int ri_slow5_next_pending(ri_sig_file_t *fp, ri_slow5_pending_t *d)
+{
+	if (fp->cur_read >= fp->num_read) return -1;
+	char *mem = NULL;
+	size_t bytes = 0;
+	if (slow5_get_next_bytes(&mem, &bytes, fp->sp) != 0) {
+		if (slow5_errno != SLOW5_ERR_EOF) {
+			fprintf(stderr, "[ERROR] failed to read the next record of %s (slow5lib error %d)\n", fp->sp->meta.pathname, slow5_errno);
+			exit(EXIT_FAILURE);
+		}
+		fp->cur_read = fp->num_read;
+		return -1;
+	}
+	d->mem = mem; d->bytes = bytes; d->sp = fp->sp; d->rec = NULL;
+	return 0;
+}
+
+void ri_slow5_decode_rec(ri_slow5_pending_t *d)
+{
+	d->rec = NULL;
+	if (slow5_decode(&d->mem, &d->bytes, &d->rec, d->sp) != 0) {
+		fprintf(stderr, "[ERROR] failed to decode a record of %s (slow5lib error %d)\n", d->sp->meta.pathname, slow5_errno);
+		exit(EXIT_FAILURE);
+	}
+	free(d->mem);
+	d->mem = NULL;
+}
+
+uint32_t ri_slow5_sig_capacity(const ri_slow5_pending_t *d, uint32_t max_sig_len)
+{
+	uint32_t c = ri_sig_materialization_cap(max_sig_len, d->rec->len_raw_signal);
+	return c ? c : 1;
+}
+
+void ri_slow5_calibrate(ri_slow5_pending_t *d, ri_sig_t *s, int no_sig_filter, uint32_t max_sig_len)
+{
+	slow5_rec_t *rec = d->rec;
+	uint32_t max_out = ri_sig_materialization_cap(max_sig_len, rec->len_raw_signal);
+	float *sigF = s->sig;
+	uint32_t l_sig = 0;
+	float pa = 0.0f;
+	float scale = rec->range / rec->digitisation;
+	for (uint64_t i = 0; i < rec->len_raw_signal; ++i) {
+		pa = (rec->raw_signal[i] + rec->offset) * scale;
+		if (no_sig_filter || (pa > 30.0f && pa < 200.0f)) {
+			sigF[l_sig++] = pa;
+			if (l_sig >= max_out) break;
+		}
+	}
+	s->l_sig = l_sig;
+	slow5_rec_free(rec);
+	d->rec = NULL;
 }
 #endif
 

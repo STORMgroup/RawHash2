@@ -132,6 +132,39 @@ void ri_read_sig(ri_sig_file_t* fp, ri_sig_t* s, int io_n_threads, int no_sig_fi
  * 					fnames->a = List of file names
  * 					fnames->n = Number of fast5 files
  */
+#ifndef NPOD5RH
+typedef struct {
+	Pod5FileReader_t *reader;
+	Pod5ReadRecordBatch_t *batch;
+	size_t row;
+	uint64_t num_samples;
+	float calibration_offset, calibration_scale;
+	char read_id[37];
+} ri_pod5_pending_t;
+
+typedef struct { size_t n, m; Pod5ReadRecordBatch_t **a; } ri_pod5_batch_v;
+
+int ri_pod5_next_pending(ri_sig_file_t *fp, ri_pod5_pending_t *d, ri_pod5_batch_v *done);
+void ri_pod5_decode_buf(const ri_pod5_pending_t *d, ri_sig_t *s, int no_sig_filter, uint32_t max_sig_len,
+                        int16_t **i16_buf, size_t *i16_cap, float **f32_buf, size_t *f32_cap);
+#endif
+
+ri_sig_file_t *open_sig_stream(const char *fn, int io_n_threads);
+
+#ifndef NSLOW5RH
+typedef struct {
+	char *mem;
+	size_t bytes;
+	slow5_file_t *sp;
+	slow5_rec_t *rec;
+} ri_slow5_pending_t;
+
+int ri_slow5_next_pending(ri_sig_file_t *fp, ri_slow5_pending_t *d);
+void ri_slow5_decode_rec(ri_slow5_pending_t *d);
+void ri_slow5_calibrate(ri_slow5_pending_t *d, ri_sig_t *s, int no_sig_filter, uint32_t max_sig_len);
+uint32_t ri_slow5_sig_capacity(const ri_slow5_pending_t *d, uint32_t max_sig_len);
+#endif
+
 void find_sfiles(const char *A, ri_char_v *fnames);
 
 #ifdef __cplusplus

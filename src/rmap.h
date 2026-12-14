@@ -75,6 +75,15 @@ typedef struct step_ms{
 	void *batch_ext_peaks;     /* ri_ext_peaks_t* (small khash, this batch only) */
 	void *batch_ext_events;    /* ri_ext_events_t* (small khash, this batch only) */
 	ri_mapopt_t batch_opt;     /* shallow copy of *p->opt; ext_peaks/events overridden */
+#ifndef NPOD5RH
+	ri_pod5_pending_t *pod5_pend;
+	uint8_t *pod5_is_pend;
+	ri_pod5_batch_v pod5_done_batches;
+	ri_sig_file_t **pod5_done_fp;
+	size_t n_pod5_done_fp;
+#endif
+	int no_sig_filter;
+	uint32_t max_sig_len;
 } step_mt;
 
 /**

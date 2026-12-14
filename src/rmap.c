@@ -62,6 +62,8 @@ static ri_tbuf_t *ri_tbuf_init(void)
 static void ri_tbuf_destroy(ri_tbuf_t *b)
 {
 	if (b == 0) return;
+	if (b->pod5_i16) free(b->pod5_i16);
+	if (b->pod5_f32) free(b->pod5_f32);
 	ri_km_destroy(b->km);
 	free(b);
 }
@@ -837,6 +839,13 @@ static void map_worker_for(void *_data,
 	reg0->offset = 0, reg0->n_prev_anchors = 0, reg0->n_cregs = 0;
 
 	ri_sig_t* sig = s->sig[i];
+#ifndef NPOD5RH
+	int fused_pod5 = (s->pod5_is_pend && s->pod5_is_pend[i]) ? 1 : 0;
+	if (fused_pod5) {
+		ri_pod5_decode_buf(&s->pod5_pend[i], sig, s->no_sig_filter, s->max_sig_len,
+		                   &b->pod5_i16, &b->pod5_i16_cap, &b->pod5_f32, &b->pod5_f32_cap);
+	}
+#endif
 
 	uint32_t qlen = sig->l_sig;
 
@@ -899,6 +908,9 @@ static void map_worker_for(void *_data,
 	                c_count, l_chunk, mapping_time);
 
 	ri_map_cleanup(reg0, b);
+#ifndef NPOD5RH
+	if (fused_pod5) sig->sig = NULL;
+#endif
 }
 
 /* Live streaming wrappers: expose static functions for rlive.cpp */
@@ -908,61 +920,234 @@ ri_tbuf_t *ri_tbuf_init_live(void) { return ri_tbuf_init(); }
 void ri_tbuf_destroy_live(ri_tbuf_t *b) { ri_tbuf_destroy(b); }
 #endif
 
-ri_sig_t** ri_sig_read_frag(pipeline_mt *pl,
-							int64_t chunk_size,
-							int *n_)
-{	
+#ifndef NPOD5RH
+#define RI_POD5_MAX_OPEN_FILES 64
+
+static void ri_step_free_pod5(step_mt *s)
+{
+	if (!s) return;
+	for (size_t i = 0; i < s->pod5_done_batches.n; ++i)
+		if (pod5_free_read_batch(s->pod5_done_batches.a[i]) != POD5_OK)
+			fprintf(stderr, "[WARN] failed to release a pod5 read batch\n");
+	free(s->pod5_done_batches.a);
+	s->pod5_done_batches.a = NULL; s->pod5_done_batches.n = s->pod5_done_batches.m = 0;
+	for (size_t i = 0; i < s->n_pod5_done_fp; ++i) ri_sig_close(s->pod5_done_fp[i]);
+	free(s->pod5_done_fp);
+	s->pod5_done_fp = NULL; s->n_pod5_done_fp = 0;
+	free(s->pod5_pend); s->pod5_pend = NULL;
+	free(s->pod5_is_pend); s->pod5_is_pend = NULL;
+}
+#endif
+
+#ifndef NSLOW5RH
+typedef struct {
+	ri_slow5_pending_t *pend;
+	ri_sig_t **sig;
+	int no_sig_filter;
+	uint32_t max_sig_len;
+} ri_slow5_decode_job_t;
+
+static void ri_slow5_decode_worker(void *data, long i, int tid)
+{
+	ri_slow5_decode_job_t *job = (ri_slow5_decode_job_t*)data;
+	(void)tid;
+	ri_slow5_decode_rec(&job->pend[i]);
+}
+
+static void ri_slow5_calibrate_worker(void *data, long i, int tid)
+{
+	ri_slow5_decode_job_t *job = (ri_slow5_decode_job_t*)data;
+	(void)tid;
+	ri_slow5_calibrate(&job->pend[i], job->sig[i], job->no_sig_filter, job->max_sig_len);
+}
+
+#define RI_SLOW5_MAX_OPEN_FILES 64
+
+static void ri_slow5_flush(int n_threads, ri_slow5_pending_t *pend, ri_sig_t **pend_sig, size_t *n_pend,
+                           ri_sig_file_t **done_fp, size_t *n_done_fp, int no_sig_filter, uint32_t max_sig_len)
+{
+	if (*n_pend > 0) {
+		ri_slow5_decode_job_t job;
+		job.pend = pend; job.sig = pend_sig; job.no_sig_filter = no_sig_filter; job.max_sig_len = max_sig_len;
+		const int nt = n_threads > 0 ? n_threads : 1;
+		kt_for(nt, ri_slow5_decode_worker, &job, (long)*n_pend);
+		for (size_t i = 0; i < *n_pend; ++i) {
+			ri_sig_t *s = pend_sig[i];
+			s->name = strdup(pend[i].rec->read_id);
+			s->sig = (float*)malloc((size_t)ri_slow5_sig_capacity(&pend[i], max_sig_len) * sizeof(float));
+			if (!s->name || !s->sig) { fprintf(stderr, "[ERROR] failed to allocate signal of read %s\n", pend[i].rec->read_id); exit(EXIT_FAILURE); }
+		}
+		kt_for(nt, ri_slow5_calibrate_worker, &job, (long)*n_pend);
+	}
+	for (size_t i = 0; i < *n_done_fp; ++i) ri_sig_close(done_fp[i]);
+	*n_pend = 0; *n_done_fp = 0;
+}
+#endif
+
+static int ri_pl_open_next(pipeline_mt *pl)
+{
+	if (pl->cur_f < pl->n_f) {
+		pl->fp = open_sig_stream(pl->f[pl->cur_f++], pl->io_n_threads);
+		return pl->fp ? 0 : -1;
+	}
+	while (pl->cur_fp < pl->n_fp) {
+		if (pl->f) {
+			for (int i = 0; i < pl->n_f; ++i)
+				if (pl->f[i]) { free(pl->f[i]); pl->f[i] = NULL; }
+			free(pl->f); pl->f = NULL;
+		}
+		pl->n_f = 0; pl->cur_f = 0;
+		ri_char_v fnames = {0,0,0};
+		rh_kv_resize(char*, 0, fnames, 256);
+		find_sfiles(pl->fn[pl->cur_fp++], &fnames);
+		pl->f = fnames.a;
+		pl->n_f = fnames.n;
+		if (!fnames.n) { pl->fp = NULL; return -1; }
+		pl->fp = open_sig_stream(pl->f[pl->cur_f++], pl->io_n_threads);
+		return pl->fp ? 0 : -1;
+	}
+	pl->fp = NULL;
+	return -1;
+}
+
+static ri_sig_t** ri_sig_read_frag_fused(pipeline_mt *pl,
+										 int64_t chunk_size,
+										 step_mt *st,
+										 int *n_)
+{
 	*n_ = 0;
 	if (pl->n_fp < 1) return 0;
 
-	//Debugging for sweeping purposes
-	// if(pl->su_nreads >= 1000) return 0;
+	if (!pl->fp && ri_pl_open_next(pl) != 0) return 0;
 
 	int64_t size = 0;
 	rhsig_v rsigv = {0,0,0};
 	rh_kv_resize(ri_sig_t*, 0, rsigv, 4000);
 
-	while (pl->fp) {
-		//Reading data in bulk if the buffer is emptied
-		while(pl->fp && pl->fp->cur_read == pl->fp->num_read){
-			ri_sig_close(pl->fp);
-			pl->fp = NULL;
-			if(pl->cur_f < pl->n_f){
-				if((pl->fp = open_sig(pl->f[pl->cur_f++], pl->io_n_threads)) == 0) break;
-			}else if(pl->cur_fp < pl->n_fp){
-				if(pl->f){
-					for(int i = 0; i < pl->n_f; ++i) 
-						if(pl->f[i]){free(pl->f[i]); pl->f[i] = NULL;}
-					free(pl->f); pl->f = NULL;
-				}
-				pl->n_f = 0; pl->cur_f = 0;
+	const int no_sig_filter = ((pl->opt->ext_peaks || pl->opt->ext_events || pl->opt->ext_peaks_index || pl->opt->ext_events_index) && !pl->opt->ext_events_pos) ? 1 : 0;
+	const uint32_t max_sig_len = 0u; /* always materialize full read length for exact PAF column 2 parity */
+	st->no_sig_filter = no_sig_filter;
+	st->max_sig_len = max_sig_len;
 
-				ri_char_v fnames = {0,0,0};
-				rh_kv_resize(char*, 0, fnames, 256);
-				find_sfiles(pl->fn[pl->cur_fp++], &fnames);
-				pl->f = fnames.a;
-				pl->n_f = fnames.n;
-				if(!fnames.n || ((pl->fp = open_sig(pl->f[pl->cur_f++], pl->io_n_threads)) == 0)) break;
-				// ++n_read;
-			}else {pl->fp = 0; break;}
+#ifndef NPOD5RH
+	size_t m_pend = 0;
+	ri_pod5_pending_t *pend = 0;
+	uint8_t *is_pend = 0;
+	ri_pod5_batch_v done_batches = {0,0,0};
+	size_t n_done_fp = 0, m_done_fp = 0;
+	ri_sig_file_t **done_fp = 0;
+#endif
+#ifndef NSLOW5RH
+	size_t n_s5 = 0, m_s5 = 0;
+	ri_slow5_pending_t *s5_pend = 0;
+	ri_sig_t **s5_sig = 0;
+	size_t n_s5_done = 0, m_s5_done = 0;
+	ri_sig_file_t **s5_done = 0;
+#endif
+
+	while (pl->fp) {
+		while (pl->fp && pl->fp->cur_read == pl->fp->num_read) {
+#ifndef NPOD5RH
+			if (pl->fp->pp) {
+				if (n_done_fp == m_done_fp) {
+					m_done_fp = m_done_fp ? m_done_fp << 1 : 8;
+					done_fp = (ri_sig_file_t**)realloc(done_fp, m_done_fp * sizeof(ri_sig_file_t*));
+				}
+				done_fp[n_done_fp++] = pl->fp;
+				pl->fp = NULL;
+				/* Close large files (or every 64 small files) cleanly BEFORE opening the next file to bound RSS/FDs */
+				if (rsigv.n > 0 && (n_done_fp >= RI_POD5_MAX_OPEN_FILES || size >= (chunk_size >> 1)))
+					goto batch_done;
+				if (rsigv.n == 0 && n_done_fp >= RI_POD5_MAX_OPEN_FILES) {
+					for (size_t di = 0; di < done_batches.n; ++di) pod5_free_read_batch(done_batches.a[di]);
+					done_batches.n = 0;
+					for (size_t di = 0; di < n_done_fp; ++di) ri_sig_close(done_fp[di]);
+					n_done_fp = 0;
+				}
+			} else
+#endif
+#ifndef NSLOW5RH
+			if (pl->fp->sp && !pl->fp->slow5_batch) {
+				if (n_s5_done == m_s5_done) {
+					m_s5_done = m_s5_done ? m_s5_done << 1 : 8;
+					s5_done = (ri_sig_file_t**)realloc(s5_done, m_s5_done * sizeof(ri_sig_file_t*));
+				}
+				s5_done[n_s5_done++] = pl->fp;
+				pl->fp = NULL;
+				if (n_s5_done >= RI_SLOW5_MAX_OPEN_FILES)
+					ri_slow5_flush(pl->n_threads, s5_pend, s5_sig, &n_s5, s5_done, &n_s5_done, no_sig_filter, max_sig_len);
+			} else
+#endif
+			{
+				ri_sig_close(pl->fp);
+				pl->fp = NULL;
+			}
+			if (ri_pl_open_next(pl) != 0) break;
 		}
 
-		if(!pl->fp || pl->fp->cur_read == pl->fp->num_read) break;
-		
+		if (!pl->fp || pl->fp->cur_read == pl->fp->num_read) break;
+
+#ifndef NPOD5RH
+		if (pl->fp->pp) {
+			size_t idx = rsigv.n;
+			if (idx >= m_pend) {
+				size_t old_m = m_pend;
+				while (idx >= m_pend) m_pend = m_pend ? m_pend << 1 : 4096;
+				pend = (ri_pod5_pending_t*)realloc(pend, m_pend * sizeof(ri_pod5_pending_t));
+				is_pend = (uint8_t*)realloc(is_pend, m_pend * sizeof(uint8_t));
+				memset(is_pend + old_m, 0, m_pend - old_m);
+			}
+			if (ri_pod5_next_pending(pl->fp, &pend[idx], &done_batches) != 0) continue;
+			uint64_t n_samp = pend[idx].num_samples;
+			ri_sig_t *s = (ri_sig_t*)calloc(1, sizeof(ri_sig_t));
+			s->name = strdup(pend[idx].read_id);
+			s->sig = NULL; /* decoded in fused Step 1 into thread-local L2 buffer */
+			is_pend[idx] = 1;
+			rh_kv_push(ri_sig_t*, 0, rsigv, s);
+			size += (int64_t)n_samp;
+			if (size >= chunk_size) break;
+			continue;
+		}
+#endif
+#ifndef NSLOW5RH
+		if (pl->fp->sp && !pl->fp->slow5_batch) {
+			if (n_s5 == m_s5) {
+				m_s5 = m_s5 ? m_s5 << 1 : 4096;
+				s5_pend = (ri_slow5_pending_t*)realloc(s5_pend, m_s5 * sizeof(ri_slow5_pending_t));
+				s5_sig = (ri_sig_t**)realloc(s5_sig, m_s5 * sizeof(ri_sig_t*));
+			}
+			if (ri_slow5_next_pending(pl->fp, &s5_pend[n_s5]) != 0) continue;
+			ri_sig_t *s = (ri_sig_t*)calloc(1, sizeof(ri_sig_t));
+			size += (int64_t)s5_pend[n_s5].bytes;
+			s5_sig[n_s5++] = s;
+			rh_kv_push(ri_sig_t*, 0, rsigv, s);
+			if (size >= chunk_size) break;
+			continue;
+		}
+#endif
 		ri_sig_t *s = (ri_sig_t*)calloc(1, sizeof(ri_sig_t));
 		rh_kv_push(ri_sig_t*, 0, rsigv, s);
-		ri_read_sig(pl->fp, s, 1, ((pl->opt->ext_peaks || pl->opt->ext_events || pl->opt->ext_peaks_index || pl->opt->ext_events_index) && !pl->opt->ext_events_pos) ? 1 : 0);
+		ri_read_sig(pl->fp, s, 1, no_sig_filter);
 		size += s->l_sig;
 
-		if(size >= chunk_size) break;
-
-		//Debugging for sweeping purposes
-		// pl->su_nreads++;
-		// if(pl->su_nreads >= 1000) break;
+		if (size >= chunk_size) break;
 	}
 
+#ifndef NPOD5RH
+batch_done:
+	st->pod5_pend = pend;
+	st->pod5_is_pend = is_pend;
+	st->pod5_done_batches = done_batches;
+	st->pod5_done_fp = done_fp;
+	st->n_pod5_done_fp = n_done_fp;
+#endif
+#ifndef NSLOW5RH
+	ri_slow5_flush(pl->n_threads, s5_pend, s5_sig, &n_s5, s5_done, &n_s5_done, no_sig_filter, max_sig_len);
+	free(s5_done); free(s5_pend); free(s5_sig);
+#endif
+
 	ri_sig_t** a = 0;
-	if(rsigv.n) a = rsigv.a;
+	if (rsigv.n) a = rsigv.a;
 	else rh_kv_destroy(rsigv);
 	*n_ = rsigv.n;
 
@@ -982,7 +1167,7 @@ static void *map_worker_pipeline(void *shared,
         step_mt *s;
         s = (step_mt*)calloc(1, sizeof(step_mt));
 
-		s->sig = ri_sig_read_frag(p, p->mini_batch_size, &s->n_sig);
+		s->sig = ri_sig_read_frag_fused(p, p->mini_batch_size, s, &s->n_sig);
 
 		#ifdef PROFILERH
 		ri_filereadtime += ri_realtime() - file_t;
@@ -1017,7 +1202,19 @@ static void *map_worker_pipeline(void *shared,
 
 			return s;
 		} else if(s){
-			if(s->sig) {free(s->sig); s->sig = NULL;}
+			if(s->sig) {
+				for (i = 0; i < s->n_sig; ++i) {
+					ri_sig_t *curS = s->sig[i];
+					if (!curS) continue;
+					if (curS->sig) free(curS->sig);
+					if (curS->name) free(curS->name);
+					free(curS);
+				}
+				free(s->sig); s->sig = NULL;
+			}
+#ifndef NPOD5RH
+			ri_step_free_pod5(s);
+#endif
 			free(s); s = NULL;
 		}
     } else if (step == 1) { // step 1: map
@@ -1132,6 +1329,9 @@ static void *map_worker_pipeline(void *shared,
 			free(curS); s->sig[i] = NULL;
 		}
 		if(s->sig){free(s->sig); s->sig = NULL;}
+#ifndef NPOD5RH
+		ri_step_free_pod5(s);
+#endif
 		free(s); s = NULL;
 	}
     return 0;
@@ -1164,10 +1364,10 @@ int ri_map_file_frag(const ri_idx_t *idx,
 	find_sfiles(fn[0], &fnames);
 	pl.f =  fnames.a;
 	pl.io_n_threads = io_n_threads > 1?io_n_threads:1;
-	pl.n_threads = (n_threads - pl.io_n_threads > 1)?(n_threads - pl.io_n_threads):1;
+	pl.n_threads = (n_threads > 1) ? n_threads : 1;
 	pl.mini_batch_size = opt->mini_batch_size;
-	pl_threads = (pl.n_threads > 1)?2:1;
-	if(!fnames.n || ((pl.fp = open_sig(pl.f[0], pl.io_n_threads)) == 0)){
+	pl_threads = 1; /* Fused Step 1: strictly <= n_threads total, zero oversubscription */
+	if(!fnames.n || ((pl.fp = open_sig_stream(pl.f[0], pl.io_n_threads)) == 0)){
 		for(size_t i = 0; i < fnames.n; ++i)
 			if(fnames.a[i]) free(fnames.a[i]);
 		rh_kv_destroy(fnames);

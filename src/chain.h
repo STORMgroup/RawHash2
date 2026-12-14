@@ -54,6 +54,10 @@ typedef struct {
 typedef struct ri_tbuf_s {
 	void *km;
 	int rep_len, frag_gap;
+	int16_t *pod5_i16;
+	size_t pod5_i16_cap;
+	float *pod5_f32;
+	size_t pod5_f32_cap;
 }ri_tbuf_t;
 
 /**
