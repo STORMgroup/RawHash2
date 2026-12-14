@@ -11,6 +11,11 @@
 #define RI_IDX_MAGIC_V25_BYTE 5
 #define RI_IDX_FORMAT_VERSION 1u
 #define RI_I_V25_HDR_FLAGS    (RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_REFSTAT)
+#define RI_I_KNOWN_FLAGS      (RI_I_NAIVE | RI_I_MIN | RI_I_BLEND | RI_I_SYNCMER | \
+                               RI_I_STORE_SIG | RI_I_SIG_TARGET | RI_I_REV_QUERY | \
+                               RI_I_OUT_QUANTIZE | RI_I_NO_EVENT_DETECTION | \
+                               RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_REFSTAT | \
+                               RI_I_MARGINSEL | RI_I_MARGINBLK)
 
 #ifdef __cplusplus
 extern "C" {
@@ -114,6 +119,7 @@ ri_idx_reader_t* ri_idx_reader_open(const char *fn, const ri_idxopt_t *ipt, cons
  * @param r		index reader
  */
 void ri_idx_reader_close(ri_idx_reader_t* r);
+int ri_idx_reader_eof(const ri_idx_reader_t* r);
 
 /**
  * Checks whether the file contains a rindex index

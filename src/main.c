@@ -1203,7 +1203,10 @@ int main(int argc, char *argv[])
 			exit(EXIT_FAILURE);
 		}
 	}
-	// n_parts = idx_rdr->n_parts;
+	int idx_load_failed = (idx_rdr->n_parts == 0) || (idx_rdr->is_idx && !ri_idx_reader_eof(idx_rdr));
+	if (idx_load_failed && idx_rdr->n_parts == 0) {
+		fprintf(stderr, "[ERROR] failed to load or construct any index from '%s'\n", argv[o.ind]);
+	}
 	ri_idx_reader_close(idx_rdr);
 	if(pore.pore_vals)free(pore.pore_vals);
 	if(pore.pore_inds)free(pore.pore_inds);
@@ -1226,5 +1229,5 @@ int main(int argc, char *argv[])
 		// for (i = 0; i < argc; ++i) fprintf(stderr, " %s", argv[i]);
 		fprintf(stderr, "\n[M::%s] Real time: %.3f sec; CPU: %.3f sec; Peak RSS: %.3f GB\n", __func__, ri_realtime() - ri_realtime0, ri_cputime(), ri_peakrss() / 1024.0 / 1024.0 / 1024.0);
 	}
-	return 0;
+	return idx_load_failed ? 1 : 0;
 }

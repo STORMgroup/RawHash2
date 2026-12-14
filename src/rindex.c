@@ -919,7 +919,7 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 	if (strncmp(magic, RI_IDX_MAGIC, RI_IDX_MAGIC_BYTE) == 0) {
 		if (fread(&pars[0], sizeof(int), 7, idx_file) != 7) return 0;
 		if (pars[6] & RI_I_V25_HDR_FLAGS)
-			fprintf(stderr, "[W::%s] loading pre-RH2p5 extended index (magic RI2); consider rebuilding with v2.5\n", __func__);
+			fprintf(stderr, "[W::%s] loading pre-RH2p5 extended index (magic RI2); migrate with 'rawhash2 -d new.ind old.ind' or rebuild with v2.5\n", __func__);
 	} else {
 		uint32_t fmt_ver = 0;
 		if (fread(magic + RI_IDX_MAGIC_BYTE, 1, RI_IDX_MAGIC_V25_BYTE - RI_IDX_MAGIC_BYTE, idx_file) != (RI_IDX_MAGIC_V25_BYTE - RI_IDX_MAGIC_BYTE)) return 0;
@@ -930,6 +930,12 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 			return 0;
 		}
 		if (fread(&pars[0], sizeof(int), 7, idx_file) != 7) return 0;
+	}
+
+	if ((uint32_t)pars[6] & ~(uint32_t)RI_I_KNOWN_FLAGS) {
+		fprintf(stderr, "[E::%s] unsupported index flags 0x%x (unknown bits 0x%x); rebuild or use a newer RawHash2 binary\n",
+		        __func__, (uint32_t)pars[6], (uint32_t)pars[6] & ~(uint32_t)RI_I_KNOWN_FLAGS);
+		return 0;
 	}
 
 	int diff;
