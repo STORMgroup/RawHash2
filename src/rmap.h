@@ -57,6 +57,7 @@ typedef struct pipeline_ms{
 	float** su_estimations;
 	uint32_t* su_c_estimations;
 	int su_stop;
+	int64_t n_files_opened; /* files opened so far (atomic, read by prefetch thread) */
 } pipeline_mt;
 
 typedef struct step_ms{
