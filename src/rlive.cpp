@@ -16,6 +16,7 @@
 #ifndef NGRPCRH
 
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -515,7 +516,7 @@ extern "C" int ri_map_live(const ri_idx_t *idx,
 	uint64_t total_chunks_received = 0;
 	uint64_t total_reads_mapped = 0;
 	uint64_t total_reads_unmapped = 0;
-	uint32_t max_chunk = opt->max_num_chunk;
+	uint32_t max_chunk = (opt->max_num_chunk == 0u) ? UINT32_MAX : opt->max_num_chunk;
 
 	double t_start = ri_realtime();
 

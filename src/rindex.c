@@ -910,6 +910,22 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 
 	ri_idx_t* ri;
 	uint64_t sum_len = 0;
+	int64_t file_end = -1;
+	{
+#ifdef _WIN32
+		int64_t cur_pos = _ftelli64(idx_file);
+		if (cur_pos >= 0 && _fseeki64(idx_file, 0, SEEK_END) == 0) {
+			file_end = _ftelli64(idx_file);
+			_fseeki64(idx_file, cur_pos, SEEK_SET);
+		}
+#else
+		long cur_pos = ftell(idx_file);
+		if (cur_pos >= 0 && fseek(idx_file, 0, SEEK_END) == 0) {
+			file_end = (int64_t)ftell(idx_file);
+			fseek(idx_file, cur_pos, SEEK_SET);
+		}
+#endif
+	}
 
 	char magic[RI_IDX_MAGIC_V25_BYTE];
   	uint32_t i;
@@ -951,6 +967,32 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 		return 0; \
 	} \
 } while (0)
+#ifdef _WIN32
+#define RI_FTELL64(fp) ((int64_t)_ftelli64(fp))
+#else
+#define RI_FTELL64(fp) ((int64_t)ftell(fp))
+#endif
+#define RI_CHECK_REM_HDR(cnt, elem_sz) do { \
+	if (file_end >= 0) { \
+		int64_t _pos = RI_FTELL64(idx_file); \
+		if (_pos < 0 || _pos > file_end || \
+		    (uint64_t)(cnt) > (uint64_t)(file_end - _pos) / (uint64_t)(elem_sz)) { \
+			fprintf(stderr, "[E::%s] corrupt or truncated index header (count exceeds remaining file size)\n", __func__); \
+			return 0; \
+		} \
+	} \
+} while (0)
+#define RI_CHECK_REM(cnt, elem_sz) do { \
+	if (file_end >= 0) { \
+		int64_t _pos = RI_FTELL64(idx_file); \
+		if (_pos < 0 || _pos > file_end || \
+		    (uint64_t)(cnt) > (uint64_t)(file_end - _pos) / (uint64_t)(elem_sz)) { \
+			fprintf(stderr, "[E::%s] corrupt or truncated index body (count exceeds remaining file size)\n", __func__); \
+			ri_idx_destroy(ri); \
+			return 0; \
+		} \
+	} \
+} while (0)
 
 	int diff;
 	float fine_min, fine_max, fine_range;
@@ -976,6 +1018,7 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 		RI_FREAD_HDR(&tc_quant, sizeof(int32_t), 1);
 		RI_FREAD_HDR(&ref_ext_per_bp, sizeof(float), 1);
 	}
+	RI_CHECK_REM_HDR((uint32_t)pars[5], 5);
 	ri = ri_idx_init(diff, 14, pars[0], pars[1], pars[2], pars[3], n_buckets, pars[4], fine_min, fine_max, fine_range, pars[6]);
 	ri->tv_lambda = tv_lambda;
 	ri->pers_delta = pers_delta;
@@ -989,9 +1032,10 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 	ri->pore = (ri_pore_t*)ri_kcalloc(ri->km, 1, sizeof(ri_pore_t));
 	RI_FREAD_BODY(ri->pore, sizeof(ri_pore_t), 1);
 	ri->pore->pore_vals = 0; ri->pore->pore_inds = 0;
-	ri->pore->pore_vals = (float*)ri_kmalloc(ri->km, ri->pore->n_pore_vals * sizeof(float));
+	RI_CHECK_REM((uint64_t)ri->pore->n_pore_vals, sizeof(float) + sizeof(ri_porei_t));
+	ri->pore->pore_vals = (float*)ri_kmalloc(ri->km, (size_t)ri->pore->n_pore_vals * sizeof(float));
 	RI_FREAD_BODY(ri->pore->pore_vals, sizeof(float), ri->pore->n_pore_vals);
-	ri->pore->pore_inds = (ri_porei_t*)ri_kmalloc(ri->km, ri->pore->n_pore_vals * sizeof(ri_porei_t));
+	ri->pore->pore_inds = (ri_porei_t*)ri_kmalloc(ri->km, (size_t)ri->pore->n_pore_vals * sizeof(ri_porei_t));
 	RI_FREAD_BODY(ri->pore->pore_inds, sizeof(ri_porei_t), ri->pore->n_pore_vals);
 
 	if(ri->flag & RI_I_STORE_SIG){
@@ -1031,12 +1075,14 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 
 		if(ri->flag & RI_I_STORE_SIG){
 			RI_FREAD_BODY(&(ri->f_l_sig[i]), 4, 1);
-			ri->F[i] = (float*)ri_kmalloc(ri->km, ri->f_l_sig[i] * sizeof(float));
+			RI_CHECK_REM((uint64_t)ri->f_l_sig[i], 4);
+			ri->F[i] = (float*)ri_kmalloc(ri->km, (size_t)ri->f_l_sig[i] * sizeof(float));
 			RI_FREAD_BODY(ri->F[i], 4, ri->f_l_sig[i]);
 
 			// if(!(ri->flag&RI_I_REV_QUERY)){
 				RI_FREAD_BODY(&(ri->r_l_sig[i]), 4, 1);
-				ri->R[i] = (float*)ri_kmalloc(ri->km, ri->r_l_sig[i] * sizeof(float));
+				RI_CHECK_REM((uint64_t)ri->r_l_sig[i], 4);
+				ri->R[i] = (float*)ri_kmalloc(ri->km, (size_t)ri->r_l_sig[i] * sizeof(float));
 				RI_FREAD_BODY(ri->R[i], 4, ri->r_l_sig[i]);
 			// }
 		}
@@ -1048,13 +1094,20 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 		khint_t k;
 		idxhash_t *h;
 		RI_FREAD_BODY(&b->n, 4, 1);
+		if (b->n < 0) {
+			fprintf(stderr, "[E::%s] corrupt negative bucket size in index file\n", __func__);
+			ri_idx_destroy(ri);
+			return 0;
+		}
 		if (b->n > 0) {
+			RI_CHECK_REM((uint64_t)b->n, 8);
 			b->p = (uint64_t*)malloc((size_t)b->n * 8);
 			if (!b->p) { fprintf(stderr, "[E::%s] out of memory loading index bucket\n", __func__); ri_idx_destroy(ri); return 0; }
 			RI_FREAD_BODY(b->p, 8, b->n);
 		}
 		RI_FREAD_BODY(&size, 4, 1);
 		if (size == 0) continue;
+		RI_CHECK_REM((uint64_t)size, 16);
 		b->h = h = kh_init(idx);
 		kh_resize(idx, h, size);
 		for (j = 0; j < size; ++j) {
@@ -1068,6 +1121,9 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 	}
 #undef RI_FREAD_HDR
 #undef RI_FREAD_BODY
+#undef RI_FTELL64
+#undef RI_CHECK_REM_HDR
+#undef RI_CHECK_REM
 
 	// if(ri->flag&RI_I_REV_QUERY){
 	// 	for (i = 0; i < 1U<<ri->b; ++i) {
