@@ -938,29 +938,43 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 		return 0;
 	}
 
+#define RI_FREAD_HDR(ptr, sz, cnt) do { \
+	if (fread((ptr), (sz), (cnt), idx_file) != (size_t)(cnt)) { \
+		fprintf(stderr, "[E::%s] truncated or unreadable index header\n", __func__); \
+		return 0; \
+	} \
+} while (0)
+#define RI_FREAD_BODY(ptr, sz, cnt) do { \
+	if (fread((ptr), (sz), (cnt), idx_file) != (size_t)(cnt)) { \
+		fprintf(stderr, "[E::%s] truncated or unreadable index body\n", __func__); \
+		ri_idx_destroy(ri); \
+		return 0; \
+	} \
+} while (0)
+
 	int diff;
 	float fine_min, fine_max, fine_range;
 	int32_t n_buckets;
-	fread(&diff, sizeof(int), 1, idx_file);
-	fread(&fine_min, sizeof(float), 1, idx_file);
-	fread(&fine_max, sizeof(float), 1, idx_file);
-	fread(&fine_range, sizeof(float), 1, idx_file);
-	fread(&n_buckets, sizeof(int32_t), 1, idx_file);
+	RI_FREAD_HDR(&diff, sizeof(int), 1);
+	RI_FREAD_HDR(&fine_min, sizeof(float), 1);
+	RI_FREAD_HDR(&fine_max, sizeof(float), 1);
+	RI_FREAD_HDR(&fine_range, sizeof(float), 1);
+	RI_FREAD_HDR(&n_buckets, sizeof(int32_t), 1);
 
 	float tv_lambda = 0.20f, pers_delta = 0.55f, pers_delta2 = 0.0f;
 	if (pars[6] & RI_I_PERSISTENCE) {
-		fread(&tv_lambda, sizeof(float), 1, idx_file);
-		fread(&pers_delta, sizeof(float), 1, idx_file);
-		fread(&pers_delta2, sizeof(float), 1, idx_file);
+		RI_FREAD_HDR(&tv_lambda, sizeof(float), 1);
+		RI_FREAD_HDR(&pers_delta, sizeof(float), 1);
+		RI_FREAD_HDR(&pers_delta2, sizeof(float), 1);
 	}
 	int32_t hash_mode = 0;
 	if (pars[6] & RI_I_HASHMODE) {
-		fread(&hash_mode, sizeof(int32_t), 1, idx_file);
+		RI_FREAD_HDR(&hash_mode, sizeof(int32_t), 1);
 	}
 	int32_t tc_quant = 0; float ref_ext_per_bp = 0.0f;
 	if (pars[6] & RI_I_REFSTAT) {
-		fread(&tc_quant, sizeof(int32_t), 1, idx_file);
-		fread(&ref_ext_per_bp, sizeof(float), 1, idx_file);
+		RI_FREAD_HDR(&tc_quant, sizeof(int32_t), 1);
+		RI_FREAD_HDR(&ref_ext_per_bp, sizeof(float), 1);
 	}
 	ri = ri_idx_init(diff, 14, pars[0], pars[1], pars[2], pars[3], n_buckets, pars[4], fine_min, fine_max, fine_range, pars[6]);
 	ri->tv_lambda = tv_lambda;
@@ -972,12 +986,13 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 	if(ri->flag&RI_I_SIG_TARGET) ri->sig = (ri_sig_t*)ri_kcalloc(ri->km, ri->n_seq, sizeof(ri_sig_t));
 	else ri->seq = (ri_idx_seq_t*)ri_kcalloc(ri->km, ri->n_seq, sizeof(ri_idx_seq_t));
 
-	ri->pore = (ri_pore_t*)ri_kmalloc(ri->km, sizeof(ri_pore_t));
-	fread(ri->pore, sizeof(ri_pore_t), 1, idx_file);
+	ri->pore = (ri_pore_t*)ri_kcalloc(ri->km, 1, sizeof(ri_pore_t));
+	RI_FREAD_BODY(ri->pore, sizeof(ri_pore_t), 1);
+	ri->pore->pore_vals = 0; ri->pore->pore_inds = 0;
 	ri->pore->pore_vals = (float*)ri_kmalloc(ri->km, ri->pore->n_pore_vals * sizeof(float));
-	fread(ri->pore->pore_vals, sizeof(float), ri->pore->n_pore_vals, idx_file);
+	RI_FREAD_BODY(ri->pore->pore_vals, sizeof(float), ri->pore->n_pore_vals);
 	ri->pore->pore_inds = (ri_porei_t*)ri_kmalloc(ri->km, ri->pore->n_pore_vals * sizeof(ri_porei_t));
-	fread(ri->pore->pore_inds, sizeof(ri_porei_t), ri->pore->n_pore_vals, idx_file);
+	RI_FREAD_BODY(ri->pore->pore_inds, sizeof(ri_porei_t), ri->pore->n_pore_vals);
 
 	if(ri->flag & RI_I_STORE_SIG){
 		ri->F = (float**)ri_kcalloc(ri->km, ri->n_seq, sizeof(float*));
@@ -989,65 +1004,70 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 	}
 
 	for (i = 0; i < ri->n_seq; ++i) {
-		uint8_t l;
+		uint8_t l = 0;
 		if(ri->flag&RI_I_SIG_TARGET){
 			ri_sig_t *s = &ri->sig[i];
-			fread(&l, 1, 1, idx_file);
+			RI_FREAD_BODY(&l, 1, 1);
 			if (l) {
 				s->name = (char*)ri_kmalloc(ri->km, l + 1);
-				fread(s->name, 1, l, idx_file);
+				RI_FREAD_BODY(s->name, 1, l);
 				s->name[l] = 0;
 			}
-			fread(&s->l_sig, 4, 1, idx_file);
+			RI_FREAD_BODY(&s->l_sig, 4, 1);
 			s->offset = sum_len;
 			sum_len += s->l_sig;
 		}else {
 			ri_idx_seq_t *s = &ri->seq[i];
-			fread(&l, 1, 1, idx_file);
+			RI_FREAD_BODY(&l, 1, 1);
 			if (l) {
 				s->name = (char*)ri_kmalloc(ri->km, l + 1);
-				fread(s->name, 1, l, idx_file);
+				RI_FREAD_BODY(s->name, 1, l);
 				s->name[l] = 0;
 			}
-			fread(&s->len, 4, 1, idx_file);
+			RI_FREAD_BODY(&s->len, 4, 1);
 			s->offset = sum_len;
 			sum_len += s->len;
 		}
 
 		if(ri->flag & RI_I_STORE_SIG){
-			fread(&(ri->f_l_sig[i]), 4, 1, idx_file);
+			RI_FREAD_BODY(&(ri->f_l_sig[i]), 4, 1);
 			ri->F[i] = (float*)ri_kmalloc(ri->km, ri->f_l_sig[i] * sizeof(float));
-			fread(ri->F[i], 4, ri->f_l_sig[i], idx_file);
+			RI_FREAD_BODY(ri->F[i], 4, ri->f_l_sig[i]);
 
 			// if(!(ri->flag&RI_I_REV_QUERY)){
-				fread(&(ri->r_l_sig[i]), 4, 1, idx_file);
+				RI_FREAD_BODY(&(ri->r_l_sig[i]), 4, 1);
 				ri->R[i] = (float*)ri_kmalloc(ri->km, ri->r_l_sig[i] * sizeof(float));
-				fread(ri->R[i], 4, ri->r_l_sig[i], idx_file);
+				RI_FREAD_BODY(ri->R[i], 4, ri->r_l_sig[i]);
 			// }
 		}
 	}
 	
 	for (i = 0; i < 1U<<ri->b; ++i) {
 		ri_idx_bucket_t *b = &ri->B[i];
-		uint32_t j, size;
+		uint32_t j, size = 0;
 		khint_t k;
 		idxhash_t *h;
-		fread(&b->n, 4, 1, idx_file);
-		b->p = (uint64_t*)malloc(b->n * 8);
-		fread(b->p, 8, b->n, idx_file);
-		fread(&size, 4, 1, idx_file);
+		RI_FREAD_BODY(&b->n, 4, 1);
+		if (b->n > 0) {
+			b->p = (uint64_t*)malloc((size_t)b->n * 8);
+			if (!b->p) { fprintf(stderr, "[E::%s] out of memory loading index bucket\n", __func__); ri_idx_destroy(ri); return 0; }
+			RI_FREAD_BODY(b->p, 8, b->n);
+		}
+		RI_FREAD_BODY(&size, 4, 1);
 		if (size == 0) continue;
 		b->h = h = kh_init(idx);
 		kh_resize(idx, h, size);
 		for (j = 0; j < size; ++j) {
 			uint64_t x[2];
 			int absent;
-			fread(x, 8, 2, idx_file);
+			RI_FREAD_BODY(x, 8, 2);
 			k = kh_put(idx, h, x[0], &absent);
-			assert(absent);
+			if (!absent) { fprintf(stderr, "[E::%s] corrupt hash table in index file\n", __func__); ri_idx_destroy(ri); return 0; }
 			kh_val(h, k) = x[1];
 		}
 	}
+#undef RI_FREAD_HDR
+#undef RI_FREAD_BODY
 
 	// if(ri->flag&RI_I_REV_QUERY){
 	// 	for (i = 0; i < 1U<<ri->b; ++i) {
@@ -1309,7 +1329,9 @@ ri_idx_t* ri_idx_reader_read(ri_idx_reader_t* r, ri_pore_t* pore, int n_threads,
 
 	ri_idx_t *ri = 0;
 	if (r->is_idx) {
+		if (feof(r->fp.idx) || ftell(r->fp.idx) >= r->idx_size) return 0;
 		ri = ri_idx_load(r->fp.idx);
+		if (!ri) r->load_err = 1;
 	} else if(r->opt.flag&RI_I_SIG_TARGET) {
 		ri = ri_idx_siggen(&(r->sfp), r->sf, &r->cur_f, r->n_f, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.window_length1, r->opt.window_length2, r->opt.threshold1, r->opt.threshold2, r->opt.peak_height, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.sample_per_base, r->opt.hash_mode, r->opt.tc_quant, r->opt.norm_mode, r->opt.tv_speed_scale, r->opt.tv_pivot, r->opt.speed_inv, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
 	} else{

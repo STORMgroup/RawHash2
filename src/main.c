@@ -1203,7 +1203,8 @@ int main(int argc, char *argv[])
 			exit(EXIT_FAILURE);
 		}
 	}
-	int idx_load_failed = (idx_rdr->n_parts == 0) || (idx_rdr->is_idx && !ri_idx_reader_eof(idx_rdr));
+	int idx_load_failed = !(ipt.flag & RI_I_OUT_QUANTIZE) &&
+	                      ((idx_rdr->n_parts == 0) || idx_rdr->load_err || (idx_rdr->is_idx && !ri_idx_reader_eof(idx_rdr)));
 	if (idx_load_failed && idx_rdr->n_parts == 0) {
 		fprintf(stderr, "[ERROR] failed to load or construct any index from '%s'\n", argv[o.ind]);
 	}

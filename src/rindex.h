@@ -90,6 +90,7 @@ typedef struct ri_idx_reader_s{
 	} fp;
 
 	int n_f, cur_f;
+	int load_err;
 	ri_sig_file_t *sfp;
 	char **sf;
 } ri_idx_reader_t;
