@@ -10,7 +10,7 @@
 #include "rlive.h"
 #endif
 
-#define RH_VERSION "2.5"
+#define RH_VERSION "2.5-rna"
 
 static ko_longopt_t long_options[] = {
 	{ (char*)"level_column",     	ko_required_argument, 	300 },
@@ -1001,6 +1001,9 @@ int main(int argc, char *argv[])
 			fprintf(fp_help, "      Mapping presets (R10.x, default):\n");
 			fprintf(fp_help, "        r10                R10.x default (viral/bacterial/medium genomes up to ~500M; e=11, w=2)\n");
 			fprintf(fp_help, "        r10large           R10.x large/mammalian genomes (e.g. human; e=13, w=4)\n");
+			fprintf(fp_help, "      Direct RNA (SQK-RNA004, 4 kHz) transcriptome presets:\n");
+			fprintf(fp_help, "        rna                Direct RNA default (e=10, w=2, adaptive event-rate gate, SW+DTW verification)\n");
+			fprintf(fp_help, "        rna-fast           Direct RNA fast/lower-RAM mode (e=11, w=2, single-scale seeding)\n");
 			fprintf(fp_help, "      Rawsamble (R10.x all-vs-all overlapping) presets:\n");
 			fprintf(fp_help, "        r10ava             R10.x all-vs-all overlapping (universal default; e=14, w=4)\n");
 			fprintf(fp_help, "        r10ava-fast        R10.x faster/lower-RAM overlapping for large or deep datasets (e=13, w=4, pb=0)\n");

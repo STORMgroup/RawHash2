@@ -152,6 +152,8 @@ RawHash2 v2.5 defaults to **`-x r10`** (no `-x` flag required for R10.x genomes 
 |---|---|---|
 | **`r10`** *(default)* | R10.4 / R10.4.1 genomes `< 500 Mb` (viral, bacterial, yeast, fly, plants) | `k=9, e=11, w=2`, persistence, `--probe-budget 9`, `--robust-norm` |
 | **`r10large`** *(alias: `r10fast`)* | R10.4 / R10.4.1 large genomes `>= 500 Mb` (e.g., mouse, human) | `k=9, e=13, w=4` (same query parameters as `r10`) |
+| **`rna`** | Direct RNA (`SQK-RNA004`, 4 kHz) real-time transcriptome mapping (default) | `k=9, e=10, w=2`, poly(A) trim, adaptive event-rate gate, SW+DTW verification |
+| **`rna-fast`** | Direct RNA (`SQK-RNA004`, 4 kHz) higher-throughput / lower-RAM mode | `k=9, e=11, w=2`, single-scale seeding, adaptive event-rate gate |
 | **`r10ava`** | R10.x all-vs-all overlapping (Rawsamble universal default) | `k=9, e=14, w=4`, persistence, `--probe-budget 3`, `--bw 2000`, `--chain-gap-scale 0.5`, `--occ-frac 0.001` |
 | **`r10ava-fast`** *(alias: `r10ava-large`)* | R10.x faster / lower-RAM overlapping for large or deep datasets | `k=9, e=13, w=4`, `--probe-budget 0`, `--min-score 30`, `--min-score2 50` |
 | **`r10ava-short`** *(alias: `r10ava-viral`)* | R10.x overlapping for ultra-short viral/small-pool datasets (`< 1 kb` amplicons) | `k=9, e=11, w=2`, `--probe-budget 3`, `--min-score 20`, `--min-score2 50`, `--min-anchors 3` |
@@ -181,6 +183,34 @@ rawhash2 -x r10 --disable-adaptive -t 32 -o mapping_full.paf ref.ind test/data/d
 ```
 
 Inputs can be directories of signal files (POD5, FAST5, SLOW5, BLOW5), individual files, or glob patterns. For large datasets (thousands of files), pass directories rather than individual file paths.
+
+## Direct RNA (SQK-RNA004) Transcriptome Mapping
+
+This branch adds real-time direct RNA (`SQK-RNA004`, 4 kHz) raw-signal mapping against compacted gene-level transcriptomes using the 9-mer RNA004 pore model (`extern/kmer_models/rna004/9mer_levels_v1.txt`).
+
+```bash
+# 1. Build the gene-level transcriptome compactor
+gcc -O3 scripts/compact_tx_by_gene.c -o bin/compact_tx_by_gene -lz -lm
+
+# 2. Prepare and compact a transcriptome (GENCODE human/mouse or Ensembl yeast)
+python3 scripts/prepare_transcriptome.py gencode \
+  --transcripts gencode.v47.transcripts.fa.gz \
+  --gtf gencode.v47.annotation.gtf.gz \
+  --prefix gencode.v47 --out-dir ref_rna/ \
+  --compactor bin/compact_tx_by_gene --compact-out ref_rna/gencode.v47.compact.fa
+
+# 3. Build the Direct RNA index (-x rna default, or -x rna-fast)
+rawhash2 -x rna -t 16 -p extern/kmer_models/rna004/9mer_levels_v1.txt \
+  -d ref_rna/gencode.v47.rna.ind ref_rna/gencode.v47.compact.fa
+
+# 4. Map Direct RNA signals in real-time (adaptive) mode
+rawhash2 -x rna -t 16 -o rna_mapping.paf ref_rna/gencode.v47.rna.ind reads.pod5
+
+# Optional: full-strand (non-adaptive) mapping, or faster preset (-x rna-fast)
+rawhash2 -x rna --disable-adaptive -t 16 -o rna_full.paf ref_rna/gencode.v47.rna.ind reads.pod5
+```
+
+For hybrid workflows, unmapped gate-passing reads (`er:f:` at or above the calibrated run threshold and processed signal `ps:i: <= 80000` samples, i.e., `<= 20 s` at 4 kHz) can be passed directly to `dorado basecaller --read-ids` on the original POD5 file.
 
 ## PAF Output Format & Custom Tags
 
