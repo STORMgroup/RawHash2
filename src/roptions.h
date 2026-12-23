@@ -19,6 +19,11 @@
 #define RI_I_REFSTAT     0x4000
 #define RI_I_MARGINSEL   0x8000
 #define RI_I_MARGINBLK   0x10000
+#define RI_I_RNA         0x20000
+#define RI_I_STORE_EXT   0x40000
+#define RI_I_RNA_REPMASK 0x100000
+#define RI_I_RNA_REFSKIP 0x200000
+#define RI_I_RAW_PLAT_VAL 0x80000
 
 #define RI_SEG_TTEST 0
 #define RI_SEG_PERSISTENCE 1
@@ -42,6 +47,21 @@
 
 //Characterization related
 #define RI_M_OUT_ALL_CHAINS 0x4000
+#define RI_M_RNA_POLYA_TRIM 0x8000
+#define RI_M_RNA_GENE_COLLAPSE 0x10000
+#define RI_M_RNA_DUMP_CHAINS 0x20000
+#define RI_M_RAW_PLAT_VAL 0x40000
+#define RI_M_VERIFY_EXT_DP 0x80000
+#define RI_M_RNA_EARLY_ER 0x100000
+#define RI_M_RNA_MERGE_CHAINS 0x200000
+#define RI_M_RNA_CAL_MAPQ 0x400000
+#define RI_M_RNA_GROUP_CALLS 0x800000
+#define RI_M_RNA_CAUSAL_POLYA 0x1000000
+#define RI_M_RNA_STRICT_VERIFY 0x2000000
+#define RI_M_RNA_GROUP_ADAPT 0x4000000
+#define RI_M_RNA_TILED_VERIFY 0x8000000LL
+#define RI_M_RNA_SHORT_VERIFY 0x10000000LL
+#define RI_M_RNA_VERIFY_ZNORM 0x20000000LL
 
 //DTW related
 #define RI_M_DTW_BORDER_CONSTRAINT_GLOBAL	0
@@ -85,6 +105,9 @@ typedef struct ri_idxopt_s{
 	float tv_speed_scale;
 	float tv_pivot;
 	float speed_inv;
+	float rna_min_spb;
+	float rna_spb_max;
+	int rna_rep_max_p;
 
 } ri_idxopt_t;
 
@@ -217,6 +240,43 @@ typedef struct ri_mapopt_s{
 
 	//Debug output (NULL = disabled; set via --debug-read READID)
 	const char *debug_read;	// when non-NULL, print detailed diagnostics for this read
+	float rna_min_spb;
+	float rna_spb_max;
+	float q_pers_delta;
+	int verify_top_k;
+	int verify_band;
+	int verify_skip_mq;
+	float verify_min_v;
+	float verify_min_dv;
+	float verify_max_ratio;
+	float verify_pair_gap;
+	float verify_scale_inv;
+	float verify_gap_pen;
+	float verify_tile_floor;
+	float verify_big_dv;
+	int rna_dtw_top_k;
+	float rna_dtw_min_sim;
+	float rna_dtw_min_dsim;
+	int rna_dtw_max_len;
+	int rna_dtw_band;
+	float rna_dtw_warp_pen;
+	int rna_dtw_min_ov;
+	float rna_dtw_agree_dsim;
+	float rna_border_spb;
+	int rna_dtw_full_mode;
+	float rna_dtw_min_z;
+	float rna_dtw_agree_z;
+	int rna_min_chain_ext;
+	uint32_t rna_max_full_samples;
+	int rna_dtw_rt_solo;
+	int rna_qc_rev_stride;
+	int su_mode;
+	float su_tv_tol;
+	float su_drift_margin;
+	int rna_er_adapt;
+	float rna_er_floor;
+	float rna_er_frac;
+	uint32_t rna_er_warmup;
 } ri_mapopt_t;
 
 /**

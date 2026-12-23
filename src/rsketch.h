@@ -125,6 +125,7 @@ void ri_sketch_extrema_ex(void *km,
                           int ref_margin_sel,
                           int probe_budget,
                           float probe_margin,
+                          const uint8_t *ext_rep,
                           mm128_v *p);
 
 void ri_sketch_mp(void *km,
@@ -144,6 +145,13 @@ void ri_sketch_mp(void *km,
                   int probe_budget,
                   float probe_margin,
                   mm128_v *p);
+
+void ri_sketch_extrema_refskip(void *km, const float *vals, const uint32_t *positions,
+                               const int8_t *types, uint32_t id, int strand, uint32_t len,
+                               int e, uint32_t quant_bit, uint32_t n_buckets, int k,
+                               float fine_min, float fine_max, float fine_range,
+                               int has_scale_bit, int scale_id, int hash_mode, int tc_quant,
+                               float max_swing, const uint8_t *ext_rep, mm128_v *p);
 
 #ifdef __cplusplus
 }

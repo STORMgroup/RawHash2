@@ -37,10 +37,13 @@ void ri_idxopt_init(ri_idxopt_t *opt)
 	opt->pers_delta2 = 0.0f;
 	opt->hash_mode = 0;
 	opt->tc_quant = 0;
+	opt->rna_rep_max_p = 30;
 	opt->norm_mode = 0;
 	opt->tv_speed_scale = 0.0f;
 	opt->tv_pivot = 15.0f;
 	opt->speed_inv = 0.0f;
+	opt->rna_min_spb = 0.0f;
+	opt->rna_spb_max = 0.0f;
 }
 
 void ri_mapopt_init(ri_mapopt_t *opt)
@@ -130,6 +133,43 @@ void ri_mapopt_init(ri_mapopt_t *opt)
 	opt->tv_pivot = 15.0f;
 	opt->anchor_budget = 0;
 	opt->probe_occ_div = 0;
+	opt->rna_min_spb = 0.0f;
+	opt->rna_spb_max = 0.0f;
+	opt->q_pers_delta = 0.0f;
+	opt->verify_top_k = 50;
+	opt->verify_band = 30;
+	opt->verify_skip_mq = 25;
+	opt->verify_min_v = 25.0f;
+	opt->verify_min_dv = 10.0f;
+	opt->verify_max_ratio = 0.85f;
+	opt->verify_pair_gap = 0.0f;
+	opt->verify_scale_inv = 2.0f;
+	opt->verify_gap_pen = 0.55f;
+	opt->verify_tile_floor = 15.0f;
+	opt->verify_big_dv = 0.0f;
+	opt->rna_dtw_top_k = 0;
+	opt->rna_dtw_min_sim = 0.52f;
+	opt->rna_dtw_min_dsim = 0.04f;
+	opt->rna_dtw_max_len = 450;
+	opt->rna_dtw_band = 0;
+	opt->rna_dtw_warp_pen = 0.15f;
+	opt->rna_dtw_min_ov = 120;
+	opt->rna_dtw_agree_dsim = 0.015f;
+	opt->rna_border_spb = 0.0f;
+	opt->rna_dtw_full_mode = 1;
+	opt->rna_dtw_min_z = 3.5f;
+	opt->rna_dtw_agree_z = 2.5f;
+	opt->rna_min_chain_ext = 0;
+	opt->rna_max_full_samples = 0;
+	opt->rna_dtw_rt_solo = 0;
+	opt->rna_qc_rev_stride = 0;
+	opt->su_mode = 0;
+	opt->su_tv_tol = 0.15f;
+	opt->su_drift_margin = 0.05f;
+	opt->rna_er_adapt = 0;
+	opt->rna_er_floor = 18.0f;
+	opt->rna_er_frac = 0.72f;
+	opt->rna_er_warmup = 2000u;
 	opt->idf_weight = 0.0f;
 	opt->mapq_floor_c1 = 0;
 	opt->mapq_floor_c2 = 0;

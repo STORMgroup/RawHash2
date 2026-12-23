@@ -134,7 +134,11 @@ void detect_events_persistence_ex(void *km,
                                   int is_full,
                                   uint32_t *non_stall_samples_out,
                                   int *regime_reset_out,
-                                  int *is_stall_chunk_out);
+                                  int *is_stall_chunk_out,
+                                  float **tv_chunk_out);
+
+uint32_t ri_detect_rna_polya_end(const float *sig, uint32_t len);
+uint32_t ri_detect_rna_polya_causal(const float *sig, uint32_t len, uint32_t no_flat_timeout, uint32_t *out_scan_samples, uint8_t *out_found);
 
 #ifdef __cplusplus
 }

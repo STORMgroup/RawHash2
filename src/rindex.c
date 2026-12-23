@@ -43,6 +43,8 @@ typedef struct {
 	float tv_speed_scale;
 	float tv_pivot;
 	float speed_inv;
+	float rna_min_spb;
+	float rna_spb_max;
 	uint32_t *sig_lens;
 	uint32_t sig_lens_cap;
 } pipeline_t;
@@ -55,6 +57,11 @@ typedef struct {
 	uint32_t *rids;
 	uint32_t *lens;
 	int n_lens;
+	uint32_t first_rid;
+	ri_ref_ext_t **exts;
+	uint32_t *ext_n;
+	float **f_sigs;
+	uint32_t *f_lens;
 } step_t;
 
 void ri_idx_stat(const ri_idx_t *ri)
@@ -107,6 +114,8 @@ void ri_idx_destroy(ri_idx_t *ri){
 		}
 	}
 
+	if(ri->ref_ext) free(ri->ref_ext);
+	if(ri->ref_ext_off) free(ri->ref_ext_off);
 	if(ri->km) ri_km_destroy(ri->km);
 	if(ri->B)free(ri->B); if(ri->P)free(ri->P); free(ri);
 }
@@ -119,12 +128,48 @@ void ri_idx_add(ri_idx_t *ri, int n, const mm128_t *a){
 	}
 }
 
+/* Sequence-only tandem-repeat mask: period 1..max_p nt, >=45/60 (75%) exact match ignoring N. */
+static void compute_tandem_rep_mask(const char *seq, int len, uint8_t *mask, int max_p)
+{
+	if (!seq || len < 60) return;
+	if (max_p < 1) max_p = 30;
+	const int W = 60, TH = 45;
+	uint8_t *u = (uint8_t*)malloc((size_t)len);
+	for (int i = 0; i < len; ++i) {
+		unsigned char c = (unsigned char)seq[i];
+		if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 32);
+		if (c == 'U') c = 'T';
+		u[i] = (c == 'A' || c == 'C' || c == 'G' || c == 'T') ? c : 0;
+	}
+	for (int p = 1; p <= max_p; ++p) {
+		if (len < p + W) break;
+		int cnt = 0, last_m = -1;
+		for (int i = p; i < len; ++i) {
+			if (u[i] && u[i] == u[i - p]) ++cnt;
+			if (i >= p + W) {
+				int j = i - W;
+				if (u[j] && u[j] == u[j - p]) --cnt;
+			}
+			if (i >= p + W - 1 && cnt >= TH) {
+				int s0 = i - W + 1;
+				if (s0 <= last_m) s0 = last_m + 1;
+				for (int j = s0; j <= i; ++j) mask[j] = 1;
+				if (i > last_m) last_m = i;
+			}
+		}
+	}
+	free(u);
+}
+
 static void sketch_ref_signal(ri_idx_t *ri,
                               const float *s_values,
+                              const uint8_t *sig_rep,
                               uint32_t s_len,
                               uint32_t rid,
                               int strand,
-                              mm128_v *a)
+                              mm128_v *a,
+                              ri_ref_ext_t **ext_out,
+                              uint32_t *ext_n_out)
 {
 	if (s_len == 0) return;
 	if (!(ri->flag & RI_I_PERSISTENCE)) {
@@ -137,6 +182,20 @@ static void sketch_ref_signal(ri_idx_t *ri,
 	int has_scale2 = (ri->pers_delta2 > 0.0f) ? 1 : 0;
 
 	uint32_t n1 = ri_persistent_extrema(s_values, s_len, ri->pers_delta, pos, val, typ);
+	uint8_t *ext_rep = NULL;
+	if (sig_rep && n1 > 0) {
+		ext_rep = (uint8_t*)malloc((size_t)n1);
+		for (uint32_t ei = 0; ei < n1; ++ei) ext_rep[ei] = (pos[ei] < s_len && sig_rep[pos[ei]]) ? 1 : 0;
+	}
+	if (ext_out && ext_n_out && strand == 0 && (ri->flag & RI_I_STORE_EXT) && n1 > 0) {
+		ri_ref_ext_t *ea = (ri_ref_ext_t*)malloc((size_t)n1 * sizeof(ri_ref_ext_t));
+		for (uint32_t ei = 0; ei < n1; ++ei) {
+			ea[ei].val = val[ei];
+			uint32_t rbit = (ext_rep && ext_rep[ei]) ? 0x40000000u : 0u;
+			ea[ei].pos_type = (pos[ei] & 0x3FFFFFFFu) | rbit | (typ[ei] > 0 ? 0x80000000u : 0u);
+		}
+		*ext_out = ea; *ext_n_out = n1;
+	}
 	__sync_fetch_and_add(&ri->ref_ext_cnt, (uint64_t)n1);
 	__sync_fetch_and_add(&ri->ref_bp_cnt, (uint64_t)s_len);
 	if (ri->flag & RI_I_HASHMODE) {
@@ -144,13 +203,26 @@ static void sketch_ref_signal(ri_idx_t *ri,
 		ri_sketch_extrema_ex(0, val, pos, typ, rid, strand, n1,
 		                     ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
 		                     ri->fine_min, ri->fine_max, ri->fine_range,
-		                     has_scale2, 0, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, a);
+		                     has_scale2, 0, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, ext_rep, a);
+		if (ri->flag & RI_I_RNA_REFSKIP) {
+			ri_sketch_extrema_refskip(0, val, pos, typ, rid, strand, n1,
+			                          ri->e, ri->q, ri->n_buckets, ri->k,
+			                          ri->fine_min, ri->fine_max, ri->fine_range,
+			                          has_scale2, 0, ri->hash_mode, ri->tc_quant,
+			                          ri->pers_delta + 0.45f, ext_rep, a);
+		}
 		if (has_scale2) {
 			uint32_t n2 = ri_persistent_extrema(s_values, s_len, ri->pers_delta2, pos, val, typ);
+			uint8_t *ext_rep2 = NULL;
+			if (sig_rep && n2 > 0) {
+				ext_rep2 = (uint8_t*)malloc((size_t)n2);
+				for (uint32_t ei = 0; ei < n2; ++ei) ext_rep2[ei] = (pos[ei] < s_len && sig_rep[pos[ei]]) ? 1 : 0;
+			}
 			ri_sketch_extrema_ex(0, val, pos, typ, rid, strand, n2,
 			                     ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
 			                     ri->fine_min, ri->fine_max, ri->fine_range,
-			                     1, 1, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, a);
+			                     1, 1, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, ext_rep2, a);
+			if (ext_rep2) free(ext_rep2);
 		}
 	} else {
 		if (n1 >= (uint32_t)ri->e) {
@@ -169,6 +241,7 @@ static void sketch_ref_signal(ri_idx_t *ri,
 			}
 		}
 	}
+	if (ext_rep) free(ext_rep);
 	free(pos); free(val); free(typ);
 }
 
@@ -176,6 +249,10 @@ typedef struct {
 	ri_idx_t *ri;
 	mm_bseq1_t *seq;
 	mm128_v *outs;
+	ri_ref_ext_t **exts;
+	uint32_t *ext_n;
+	float **f_sigs;
+	uint32_t *f_lens;
 } sketch_batch_t;
 
 static void worker_sketch_contig(void *data, long idx, int tid)
@@ -184,13 +261,48 @@ static void worker_sketch_contig(void *data, long idx, int tid)
 	sketch_batch_t *b = (sketch_batch_t*)data;
 	int i = (int)(idx >> 1);
 	int strand = (int)(idx & 1);
+	if ((b->ri->flag & RI_I_RNA) && strand == 1) return;
 	mm_bseq1_t *t = &b->seq[i];
 	if (t->l_seq <= 0) return;
 	uint32_t s_len = 0;
 	float *s_values = (float*)calloc((size_t)t->l_seq, sizeof(float));
 	ri_seq_to_sig(t->seq, t->l_seq, b->ri->pore, b->ri->k, strand, &s_len, s_values);
-	sketch_ref_signal(b->ri, s_values, s_len, t->rid, strand, &b->outs[idx]);
-	free(s_values);
+	uint8_t *sig_rep = NULL;
+	if ((b->ri->flag & RI_I_RNA) && (b->ri->flag & RI_I_RNA_REPMASK) && s_len > 0) {
+		uint8_t *seq_rep = (uint8_t*)calloc((size_t)t->l_seq, 1);
+		compute_tandem_rep_mask(t->seq, t->l_seq, seq_rep, b->ri->rna_rep_max_p > 0 ? b->ri->rna_rep_max_p : 30);
+		uint64_t mc = 0;
+		for (int bi = 0; bi < t->l_seq; ++bi) mc += seq_rep[bi];
+		__sync_fetch_and_add(&b->ri->rep_bp_masked, mc);
+		__sync_fetch_and_add(&b->ri->rep_bp_total, (uint64_t)t->l_seq);
+		sig_rep = (uint8_t*)calloc((size_t)s_len, 1);
+		int half_k = b->ri->k / 2;
+		for (uint32_t x = 0; x < s_len; ++x) {
+			int sp = (int)x + half_k;
+			if (sp < t->l_seq) sig_rep[x] = seq_rep[sp];
+		}
+		free(seq_rep);
+	}
+	if (b->ri->flag & RI_I_RNA) {
+		for (uint32_t rj = 0; rj < s_len / 2; ++rj) {
+			float tmp = s_values[rj];
+			s_values[rj] = s_values[s_len - 1 - rj];
+			s_values[s_len - 1 - rj] = tmp;
+			if (sig_rep) {
+				uint8_t rtmp = sig_rep[rj];
+				sig_rep[rj] = sig_rep[s_len - 1 - rj];
+				sig_rep[s_len - 1 - rj] = rtmp;
+			}
+		}
+	}
+	sketch_ref_signal(b->ri, s_values, sig_rep, s_len, t->rid, strand, &b->outs[idx], (strand == 0 && b->exts) ? &b->exts[i] : NULL, (strand == 0 && b->ext_n) ? &b->ext_n[i] : NULL);
+	if (sig_rep) free(sig_rep);
+	if (strand == 0 && b->f_sigs && b->f_lens && s_len > 0) {
+		b->f_sigs[i] = s_values;
+		b->f_lens[i] = s_len;
+	} else {
+		free(s_values);
+	}
 }
 
 static void *worker_pipeline(void *shared, int step, void *in)
@@ -226,7 +338,7 @@ static void *worker_pipeline(void *shared, int step, void *in)
 
 		int seq_c = s->seq[s->n_seq-1].rid + 1;
 
-		if(p->ri->flag&RI_I_STORE_SIG){
+		if((p->ri->flag&RI_I_STORE_SIG) && !(p->ri->flag&RI_I_RNA)){
 			p->ri->F = (float**)ri_krealloc(p->ri->km, p->ri->F,seq_c * sizeof(float*));
 			p->ri->f_l_sig = (uint32_t*)ri_krealloc(p->ri->km, p->ri->f_l_sig,seq_c * sizeof(uint32_t));
 
@@ -244,14 +356,14 @@ static void *worker_pipeline(void *shared, int step, void *in)
 					float* s_values = p->ri->F[r_id];
 
 					ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 0, &s_len, s_values);
-					sketch_ref_signal(p->ri, s_values, s_len, t->rid, 0, &s->a);
+					sketch_ref_signal(p->ri, s_values, NULL, s_len, t->rid, 0, &s->a, NULL, NULL);
 					p->ri->f_l_sig[r_id] = s_len;
 
 					// if(!(p->ri->flag&RI_I_REV_QUERY)){
 						p->ri->R[r_id] = (float*)ri_kcalloc(p->ri->km, t->l_seq, sizeof(float));
 						s_values = p->ri->R[r_id];
 						ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 1, &s_len, s_values);
-						sketch_ref_signal(p->ri, s_values, s_len, t->rid, 1, &s->a);
+						sketch_ref_signal(p->ri, s_values, NULL, s_len, t->rid, 1, &s->a, NULL, NULL);
 						p->ri->r_l_sig[r_id] = s_len;
 					// }
 				}
@@ -261,7 +373,16 @@ static void *worker_pipeline(void *shared, int step, void *in)
 			int n_tasks = 2 * s->n_seq;
 			int nt = (p->n_threads < n_tasks) ? p->n_threads : n_tasks;
 			mm128_v *outs = (mm128_v*)calloc((size_t)n_tasks, sizeof(mm128_v));
-			sketch_batch_t sb = { p->ri, s->seq, outs };
+			s->first_rid = s->seq[0].rid;
+			if (p->ri->flag & RI_I_STORE_EXT) {
+				s->exts  = (ri_ref_ext_t**)calloc((size_t)s->n_seq, sizeof(ri_ref_ext_t*));
+				s->ext_n = (uint32_t*)calloc((size_t)s->n_seq, sizeof(uint32_t));
+			}
+			if ((p->ri->flag & RI_I_STORE_SIG) && (p->ri->flag & RI_I_RNA)) {
+				s->f_sigs = (float**)calloc((size_t)s->n_seq, sizeof(float*));
+				s->f_lens = (uint32_t*)calloc((size_t)s->n_seq, sizeof(uint32_t));
+			}
+			sketch_batch_t sb = { p->ri, s->seq, outs, s->exts, s->ext_n, s->f_sigs, s->f_lens };
 			kt_for(nt, worker_sketch_contig, &sb, (long)n_tasks);
 			size_t tot_n = 0;
 			for (int k = 0; k < n_tasks; ++k) tot_n += outs[k].n;
@@ -280,6 +401,13 @@ static void *worker_pipeline(void *shared, int step, void *in)
 				free(s->seq[i].seq); free(s->seq[i].name);
 			}
 		} else {
+			if (s->n_seq > 0) {
+				s->first_rid = s->seq[0].rid;
+				if (p->ri->flag & RI_I_STORE_EXT) {
+					s->exts  = (ri_ref_ext_t**)calloc((size_t)s->n_seq, sizeof(ri_ref_ext_t*));
+					s->ext_n = (uint32_t*)calloc((size_t)s->n_seq, sizeof(uint32_t));
+				}
+			}
 			for (i = 0; i < s->n_seq; ++i) {
 				mm_bseq1_t* t = &s->seq[i];
 				if (t->l_seq > 0){
@@ -287,10 +415,17 @@ static void *worker_pipeline(void *shared, int step, void *in)
 					float* s_values = (float*)calloc(t->l_seq, sizeof(float));
 
 					ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 0, &s_len, s_values);
-					sketch_ref_signal(p->ri, s_values, s_len, t->rid, 0, &s->a);
+					if (p->ri->flag & RI_I_RNA) {
+						for (uint32_t rj = 0; rj < s_len / 2; ++rj) {
+							float tmp = s_values[rj]; s_values[rj] = s_values[s_len - 1 - rj]; s_values[s_len - 1 - rj] = tmp;
+						}
+					}
+					sketch_ref_signal(p->ri, s_values, NULL, s_len, t->rid, 0, &s->a, s->exts ? &s->exts[i] : NULL, s->ext_n ? &s->ext_n[i] : NULL);
 
-					ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 1, &s_len, s_values);
-					sketch_ref_signal(p->ri, s_values, s_len, t->rid, 1, &s->a);
+					if (!(p->ri->flag & RI_I_RNA)) {
+						ri_seq_to_sig(t->seq, t->l_seq, p->ri->pore, p->ri->k, 1, &s_len, s_values);
+						sketch_ref_signal(p->ri, s_values, NULL, s_len, t->rid, 1, &s->a, NULL, NULL);
+					}
 
 					free(s_values);
 				}
@@ -302,6 +437,52 @@ static void *worker_pipeline(void *shared, int step, void *in)
     } else if (step == 2) { // dispatch sketch to buckets
         step_t *s = (step_t*)in;
 		ri_idx_add(p->ri, s->a.n, s->a.a);
+		if (s->exts && (p->ri->flag & RI_I_STORE_EXT)) {
+			uint32_t need_seq = s->first_rid + (uint32_t)s->n_seq + 1;
+			if (need_seq > p->ri->m_ref_ext_seq) {
+				uint32_t nm = p->ri->m_ref_ext_seq ? p->ri->m_ref_ext_seq : 1024;
+				while (nm < need_seq) nm *= 2;
+				p->ri->ref_ext_off = (uint64_t*)realloc(p->ri->ref_ext_off, (size_t)nm * sizeof(uint64_t));
+				p->ri->m_ref_ext_seq = nm;
+			}
+			uint64_t add_n = 0;
+			for (int k = 0; k < s->n_seq; ++k) add_n += s->ext_n[k];
+			if (p->ri->n_ref_ext + add_n > p->ri->m_ref_ext) {
+				uint64_t nm = p->ri->m_ref_ext ? p->ri->m_ref_ext : (1ULL << 20);
+				while (nm < p->ri->n_ref_ext + add_n) nm *= 2;
+				p->ri->ref_ext = (ri_ref_ext_t*)realloc(p->ri->ref_ext, (size_t)nm * sizeof(ri_ref_ext_t));
+				p->ri->m_ref_ext = nm;
+			}
+			for (int k = 0; k < s->n_seq; ++k) {
+				uint32_t rid = s->first_rid + (uint32_t)k;
+				p->ri->ref_ext_off[rid] = p->ri->n_ref_ext;
+				if (s->ext_n[k] > 0 && s->exts[k]) {
+					memcpy(p->ri->ref_ext + p->ri->n_ref_ext, s->exts[k], (size_t)s->ext_n[k] * sizeof(ri_ref_ext_t));
+					p->ri->n_ref_ext += s->ext_n[k];
+				}
+				p->ri->ref_ext_off[rid + 1] = p->ri->n_ref_ext;
+				if (s->exts[k]) free(s->exts[k]);
+			}
+			free(s->exts); free(s->ext_n);
+		}
+		if (s->f_sigs && (p->ri->flag & RI_I_STORE_SIG) && (p->ri->flag & RI_I_RNA)) {
+			uint32_t seq_c = s->first_rid + (uint32_t)s->n_seq;
+			p->ri->F = (float**)ri_krealloc(p->ri->km, p->ri->F, (size_t)seq_c * sizeof(float*));
+			p->ri->f_l_sig = (uint32_t*)ri_krealloc(p->ri->km, p->ri->f_l_sig, (size_t)seq_c * sizeof(uint32_t));
+			p->ri->R = (float**)ri_krealloc(p->ri->km, p->ri->R, (size_t)seq_c * sizeof(float*));
+			p->ri->r_l_sig = (uint32_t*)ri_krealloc(p->ri->km, p->ri->r_l_sig, (size_t)seq_c * sizeof(uint32_t));
+			for (int k = 0; k < s->n_seq; ++k) {
+				uint32_t rid = s->first_rid + (uint32_t)k;
+				p->ri->f_l_sig[rid] = s->f_lens[k];
+				if (s->f_lens[k] > 0 && s->f_sigs[k]) {
+					p->ri->F[rid] = (float*)ri_kmalloc(p->ri->km, (size_t)s->f_lens[k] * sizeof(float));
+					memcpy(p->ri->F[rid], s->f_sigs[k], (size_t)s->f_lens[k] * sizeof(float));
+				} else { p->ri->F[rid] = NULL; }
+				p->ri->R[rid] = NULL; p->ri->r_l_sig[rid] = 0;
+				if (s->f_sigs[k]) free(s->f_sigs[k]);
+			}
+			free(s->f_sigs); free(s->f_lens);
+		}
 		ri_kfree(0, s->a.a); free(s);
 	}
     return 0;
@@ -368,17 +549,24 @@ static void sketch_one_sig(const pipeline_t *p, ri_sig_t *t, mm128_v *out_a, uin
 		int8_t *t1 = NULL, *t2 = NULL;
 		float spb = (ri->sample_per_base > 0.0f) ? ri->sample_per_base : 1.0f;
 		float rho_ref = (ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : 0.48f;
-		uint32_t non_stall_samples = t->l_sig;
+		const float *sig_in = t->sig;
+		uint32_t l_sig_in = t->l_sig;
+		if (ri->flag & RI_I_RNA) {
+			uint32_t trim = ri_detect_rna_polya_end(sig_in, l_sig_in);
+			if (trim > 0 && trim + 2000 <= l_sig_in) { sig_in += trim; l_sig_in -= trim; }
+		}
+		uint32_t non_stall_samples = l_sig_in;
 		int regime_reset = 0, is_stall_chunk = 0;
-		if (p->tv_speed_scale > 0.0f || p->norm_mode > 0) {
-			detect_events_persistence_ex(0, t->l_sig, t->sig, NULL, 0,
+		int nm_ava = p->norm_mode | ((ri->flag & RI_I_RAW_PLAT_VAL) ? 0x100 : 0);
+		if (p->tv_speed_scale > 0.0f || nm_ava > 0) {
+			detect_events_persistence_ex(0, l_sig_in, sig_in, NULL, 0,
 				ri->tv_lambda, p->tv_speed_scale, p->tv_pivot, 0.0f, rho_ref,
 				ri->pers_delta, ri->pers_delta2,
 				&s_sum, &s_std, &n_events_sum,
 				&v1, &p1, &t1, &n1, &v2, &p2, &t2, &n2,
-				p->norm_mode, /*is_full=*/1, &non_stall_samples, &regime_reset, &is_stall_chunk);
+				nm_ava, /*is_full=*/1, &non_stall_samples, &regime_reset, &is_stall_chunk, NULL);
 		} else {
-			detect_events_persistence(0, t->l_sig, t->sig, ri->tv_lambda, ri->pers_delta, ri->pers_delta2,
+			detect_events_persistence(0, l_sig_in, sig_in, ri->tv_lambda, ri->pers_delta, ri->pers_delta2,
 				&s_sum, &s_std, &n_events_sum, &v1, &p1, &t1, &n1, &v2, &p2, &t2, &n2);
 		}
 		if (is_stall_chunk) {
@@ -387,14 +575,15 @@ static void sketch_one_sig(const pipeline_t *p, ri_sig_t *t, mm128_v *out_a, uin
 			free(v2); free(p2); free(t2);
 			return;
 		}
-		uint32_t eff_s_len = (p->norm_mode > 0) ? non_stall_samples : t->l_sig;
+		uint32_t eff_s_len = (p->norm_mode > 0) ? non_stall_samples : l_sig_in;
 		uint32_t n_read_bp = 1;
 		if (p->speed_inv > 0.0f) {
 			float rho = (p->speed_inv >= 0.99f && ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : ((p->speed_inv >= 0.99f) ? 0.48f : p->speed_inv);
 			float prior_bp = 20.0f;
 			float spb_est = ((float)eff_s_len + prior_bp * spb) / ((float)n1 / rho + prior_bp);
+			float spb_hi = (p->rna_spb_max > 5.0f) ? p->rna_spb_max : 40.0f;
 			if (spb_est < 5.0f) spb_est = 5.0f;
-			if (spb_est > 40.0f) spb_est = 40.0f;
+			if (spb_est > spb_hi) spb_est = spb_hi;
 			for (uint32_t j = 0; j < n1; ++j) p1[j] = (uint32_t)((float)p1[j] / spb_est + 0.5f);
 			for (uint32_t j = 0; j < n2; ++j) p2[j] = (uint32_t)((float)p2[j] / spb_est + 0.5f);
 			n_read_bp = (uint32_t)((float)eff_s_len / spb_est + 0.5f);
@@ -405,6 +594,11 @@ static void sketch_one_sig(const pipeline_t *p, ri_sig_t *t, mm128_v *out_a, uin
 		}
 		if (n_read_bp == 0) n_read_bp = 1;
 		*len_out = n_read_bp;
+		if (p->rna_min_spb > 0.0f && ((float)l_sig_in / (float)n_read_bp) < p->rna_min_spb) {
+			free(v1); free(p1); free(t1);
+			free(v2); free(p2); free(t2);
+			return;
+		}
 
 		int has_scale2 = (ri->pers_delta2 > 0.0f) ? 1 : 0;
 		uint32_t min_need = ((ri->flag & RI_I_HASHMODE) && ri->hash_mode == 3) ? (uint32_t)(ri->e + 1) : (uint32_t)ri->e;
@@ -412,10 +606,10 @@ static void sketch_one_sig(const pipeline_t *p, ri_sig_t *t, mm128_v *out_a, uin
 			int msel = (ri->flag & RI_I_MARGINBLK) ? 2 : ((ri->flag & RI_I_MARGINSEL) ? 1 : 0);
 			if (n1 >= min_need)
 				ri_sketch_extrema_ex(0, v1, p1, t1, t->rid, 0, n1, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
-					ri->fine_min, ri->fine_max, ri->fine_range, has_scale2, 0, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, out_a);
+					ri->fine_min, ri->fine_max, ri->fine_range, has_scale2, 0, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, NULL, out_a);
 			if (has_scale2 && n2 >= min_need)
 				ri_sketch_extrema_ex(0, v2, p2, t2, t->rid, 0, n2, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
-					ri->fine_min, ri->fine_max, ri->fine_range, 1, 1, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, out_a);
+					ri->fine_min, ri->fine_max, ri->fine_range, 1, 1, ri->hash_mode, ri->tc_quant, msel, 0, 0.0f, NULL, out_a);
 		} else {
 			if (n1 >= (uint32_t)ri->e)
 				ri_sketch_extrema(0, v1, p1, t1, t->rid, 0, n1, ri->diff, ri->w, ri->e, ri->q, ri->n_buckets, ri->k,
@@ -802,7 +996,8 @@ void ri_idx_dump(FILE* idx_file, const ri_idx_t* ri){
 	pars[0] = ri->w, pars[1] = ri->e, pars[2] = ri->n, pars[3] = ri->q, pars[4] = ri->k, pars[5] = ri->n_seq, pars[6] = ri->flag;
 	
 	if (ri->flag & RI_I_V25_HDR_FLAGS) {
-		uint32_t fmt_ver = RI_IDX_FORMAT_VERSION;
+		uint32_t fmt_ver = (ri->flag & (RI_I_RNA | RI_I_RAW_PLAT_VAL | RI_I_STORE_EXT | RI_I_RNA_REPMASK | RI_I_RNA_REFSKIP))
+			? ((ri->flag & RI_I_RNA_REPMASK) ? 3u : 2u) : 1u;
 		fwrite(RI_IDX_MAGIC_V25, 1, RI_IDX_MAGIC_V25_BYTE, idx_file);
 		fwrite(&fmt_ver, sizeof(uint32_t), 1, idx_file);
 	} else {
@@ -861,9 +1056,9 @@ void ri_idx_dump(FILE* idx_file, const ri_idx_t* ri){
 
 		if(ri->flag & RI_I_STORE_SIG){
 			fwrite(&(ri->f_l_sig[i]), 4, 1, idx_file);
-			fwrite(ri->F[i], 4, ri->f_l_sig[i], idx_file);
+			if (ri->f_l_sig[i] > 0 && ri->F[i]) fwrite(ri->F[i], 4, ri->f_l_sig[i], idx_file);
 			fwrite(&(ri->r_l_sig[i]), 4, 1, idx_file);
-			fwrite(ri->R[i], 4, ri->r_l_sig[i], idx_file);
+			if (ri->r_l_sig[i] > 0 && ri->R[i]) fwrite(ri->R[i], 4, ri->r_l_sig[i], idx_file);
 		}
 	}
 
@@ -882,6 +1077,11 @@ void ri_idx_dump(FILE* idx_file, const ri_idx_t* ri){
 			x[0] = kh_key(h, k), x[1] = kh_val(h, k);
 			fwrite(x, 8, 2, idx_file);
 		}
+	}
+	if (ri->flag & RI_I_STORE_EXT) {
+		fwrite(&ri->n_ref_ext, sizeof(uint64_t), 1, idx_file);
+		fwrite(ri->ref_ext_off, sizeof(uint64_t), (size_t)ri->n_seq + 1, idx_file);
+		if (ri->n_ref_ext > 0) fwrite(ri->ref_ext, sizeof(ri_ref_ext_t), (size_t)ri->n_ref_ext, idx_file);
 	}
 
 	// if(ri->flag&RI_I_REV_QUERY){
@@ -928,7 +1128,7 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 	}
 
 	char magic[RI_IDX_MAGIC_V25_BYTE];
-  	uint32_t i;
+	uint32_t i;
 	int pars[7];
 
 	if (fread(magic, 1, RI_IDX_MAGIC_BYTE, idx_file) != RI_IDX_MAGIC_BYTE) return 0;
@@ -941,8 +1141,8 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 		if (fread(magic + RI_IDX_MAGIC_BYTE, 1, RI_IDX_MAGIC_V25_BYTE - RI_IDX_MAGIC_BYTE, idx_file) != (RI_IDX_MAGIC_V25_BYTE - RI_IDX_MAGIC_BYTE)) return 0;
 		if (strncmp(magic, RI_IDX_MAGIC_V25, RI_IDX_MAGIC_V25_BYTE) != 0) return 0;
 		if (fread(&fmt_ver, sizeof(uint32_t), 1, idx_file) != 1) return 0;
-		if (fmt_ver != RI_IDX_FORMAT_VERSION) {
-			fprintf(stderr, "[E::%s] unsupported RH2p5 index format version %u (expected %u)\n", __func__, fmt_ver, RI_IDX_FORMAT_VERSION);
+		if (fmt_ver < 1u || fmt_ver > RI_IDX_FORMAT_VERSION) {
+			fprintf(stderr, "[E::%s] unsupported RH2p5 index format version %u\n", __func__, fmt_ver);
 			return 0;
 		}
 		if (fread(&pars[0], sizeof(int), 7, idx_file) != 7) return 0;
@@ -1075,16 +1275,17 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 
 		if(ri->flag & RI_I_STORE_SIG){
 			RI_FREAD_BODY(&(ri->f_l_sig[i]), 4, 1);
-			RI_CHECK_REM((uint64_t)ri->f_l_sig[i], 4);
-			ri->F[i] = (float*)ri_kmalloc(ri->km, (size_t)ri->f_l_sig[i] * sizeof(float));
-			RI_FREAD_BODY(ri->F[i], 4, ri->f_l_sig[i]);
-
-			// if(!(ri->flag&RI_I_REV_QUERY)){
-				RI_FREAD_BODY(&(ri->r_l_sig[i]), 4, 1);
+			if (ri->f_l_sig[i] > 0) {
+				RI_CHECK_REM((uint64_t)ri->f_l_sig[i], 4);
+				ri->F[i] = (float*)ri_kmalloc(ri->km, (size_t)ri->f_l_sig[i] * sizeof(float));
+				RI_FREAD_BODY(ri->F[i], 4, ri->f_l_sig[i]);
+			} else { ri->F[i] = NULL; }
+			RI_FREAD_BODY(&(ri->r_l_sig[i]), 4, 1);
+			if (ri->r_l_sig[i] > 0) {
 				RI_CHECK_REM((uint64_t)ri->r_l_sig[i], 4);
 				ri->R[i] = (float*)ri_kmalloc(ri->km, (size_t)ri->r_l_sig[i] * sizeof(float));
 				RI_FREAD_BODY(ri->R[i], 4, ri->r_l_sig[i]);
-			// }
+			} else { ri->R[i] = NULL; }
 		}
 	}
 	
@@ -1117,6 +1318,19 @@ ri_idx_t* ri_idx_load(FILE* idx_file){
 			k = kh_put(idx, h, x[0], &absent);
 			if (!absent) { fprintf(stderr, "[E::%s] corrupt hash table in index file\n", __func__); ri_idx_destroy(ri); return 0; }
 			kh_val(h, k) = x[1];
+		}
+	}
+	if (ri->flag & RI_I_STORE_EXT) {
+		RI_FREAD_BODY(&ri->n_ref_ext, sizeof(uint64_t), 1);
+		RI_CHECK_REM((uint64_t)ri->n_seq + 1, sizeof(uint64_t));
+		ri->ref_ext_off = (uint64_t*)malloc(((size_t)ri->n_seq + 1) * sizeof(uint64_t));
+		RI_FREAD_BODY(ri->ref_ext_off, sizeof(uint64_t), (size_t)ri->n_seq + 1);
+		ri->m_ref_ext_seq = ri->n_seq + 1;
+		if (ri->n_ref_ext > 0) {
+			RI_CHECK_REM((uint64_t)ri->n_ref_ext, sizeof(ri_ref_ext_t));
+			ri->ref_ext = (ri_ref_ext_t*)malloc((size_t)ri->n_ref_ext * sizeof(ri_ref_ext_t));
+			RI_FREAD_BODY(ri->ref_ext, sizeof(ri_ref_ext_t), (size_t)ri->n_ref_ext);
+			ri->m_ref_ext = ri->n_ref_ext;
 		}
 	}
 #undef RI_FREAD_HDR
@@ -1277,7 +1491,7 @@ static inline uint64_t hash64(uint64_t key, uint64_t mask){
 // 	// if(riv.a){ri_kfree(0, riv.a); riv.a = NULL; riv.n = riv.m = 0;}
 // }
 
-ri_idx_t* ri_idx_gen(mm_bseq_file_t* fp, ri_pore_t* pore, int diff, int b, int w, int e, int n, int q, int n_buckets, int k, float fine_min, float fine_max, float fine_range, float tv_lambda, float pers_delta, float pers_delta2, int hash_mode, int tc_quant, int flag, int mini_batch_size, int n_threads, int io_n_threads, uint64_t batch_size)
+ri_idx_t* ri_idx_gen(mm_bseq_file_t* fp, ri_pore_t* pore, int diff, int b, int w, int e, int n, int q, int n_buckets, int k, float fine_min, float fine_max, float fine_range, float tv_lambda, float pers_delta, float pers_delta2, int hash_mode, int tc_quant, int rna_rep_max_p, int flag, int mini_batch_size, int n_threads, int io_n_threads, uint64_t batch_size)
 {
 	if(flag&RI_I_SIG_TARGET) return 0;
 
@@ -1294,6 +1508,7 @@ ri_idx_t* ri_idx_gen(mm_bseq_file_t* fp, ri_pore_t* pore, int diff, int b, int w
 	pl.ri->pers_delta2 = pers_delta2;
 	pl.ri->hash_mode = hash_mode;
 	pl.ri->tc_quant = tc_quant;
+	pl.ri->rna_rep_max_p = rna_rep_max_p;
 	if (flag & RI_I_PERSISTENCE) pl.ri->flag |= RI_I_REFSTAT;
 	
 	pl.ri->pore = (ri_pore_t*)ri_kmalloc(pl.ri->km, sizeof(ri_pore_t));
@@ -1307,12 +1522,17 @@ ri_idx_t* ri_idx_gen(mm_bseq_file_t* fp, ri_pore_t* pore, int diff, int b, int w
 
 	kt_pipeline(n_threads < 3? n_threads : 3, worker_pipeline, &pl, 3);
 	if (pl.ri->ref_bp_cnt > 0) pl.ri->ref_ext_per_bp = (float)((double)pl.ri->ref_ext_cnt / (double)pl.ri->ref_bp_cnt);
+	if (pl.ri->rep_bp_total > 0) {
+		fprintf(stderr, "[M::ri_idx_gen] RNA tandem-repeat mask: %llu / %llu bases (%.3f%%)\n",
+		        (unsigned long long)pl.ri->rep_bp_masked, (unsigned long long)pl.ri->rep_bp_total,
+		        100.0 * (double)pl.ri->rep_bp_masked / (double)pl.ri->rep_bp_total);
+	}
 	ri_idx_post(pl.ri, n_threads);
 
 	return pl.ri;
 }
 
-ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_pore_t* pore, int diff, int b, int w, int e, int n, int q, int n_buckets, int k, float fine_min, float fine_max, float fine_range, uint32_t window_length1, uint32_t window_length2, float threshold1, float threshold2, float peak_height, float tv_lambda, float pers_delta, float pers_delta2, float sample_per_base, int hash_mode, int tc_quant, int norm_mode, float tv_speed_scale, float tv_pivot, float speed_inv, int flag, int mini_batch_size, int n_threads, int io_n_threads, uint64_t batch_size)
+ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_pore_t* pore, int diff, int b, int w, int e, int n, int q, int n_buckets, int k, float fine_min, float fine_max, float fine_range, uint32_t window_length1, uint32_t window_length2, float threshold1, float threshold2, float peak_height, float tv_lambda, float pers_delta, float pers_delta2, float sample_per_base, int hash_mode, int tc_quant, int norm_mode, float tv_speed_scale, float tv_pivot, float speed_inv, float rna_min_spb, float rna_spb_max, int flag, int mini_batch_size, int n_threads, int io_n_threads, uint64_t batch_size)
 {
 	if(!(flag&RI_I_SIG_TARGET)) return 0;
 
@@ -1330,6 +1550,8 @@ ri_idx_t* ri_idx_siggen(ri_sig_file_t** fp, char **f, int *cur_f, int n_f, ri_po
 	pl.tv_speed_scale = tv_speed_scale;
 	pl.tv_pivot = tv_pivot;
 	pl.speed_inv = speed_inv;
+	pl.rna_min_spb = rna_min_spb;
+	pl.rna_spb_max = rna_spb_max;
 	pl.ri = ri_idx_init(diff, b, w, e, n, q, n_buckets, k, fine_min, fine_max, fine_range, flag);
 
 	if(!(pl.ri->flag&RI_I_OUT_QUANTIZE)){
@@ -1389,9 +1611,9 @@ ri_idx_t* ri_idx_reader_read(ri_idx_reader_t* r, ri_pore_t* pore, int n_threads,
 		ri = ri_idx_load(r->fp.idx);
 		if (!ri) r->load_err = 1;
 	} else if(r->opt.flag&RI_I_SIG_TARGET) {
-		ri = ri_idx_siggen(&(r->sfp), r->sf, &r->cur_f, r->n_f, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.window_length1, r->opt.window_length2, r->opt.threshold1, r->opt.threshold2, r->opt.peak_height, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.sample_per_base, r->opt.hash_mode, r->opt.tc_quant, r->opt.norm_mode, r->opt.tv_speed_scale, r->opt.tv_pivot, r->opt.speed_inv, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
+		ri = ri_idx_siggen(&(r->sfp), r->sf, &r->cur_f, r->n_f, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.window_length1, r->opt.window_length2, r->opt.threshold1, r->opt.threshold2, r->opt.peak_height, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.sample_per_base, r->opt.hash_mode, r->opt.tc_quant, r->opt.norm_mode, r->opt.tv_speed_scale, r->opt.tv_pivot, r->opt.speed_inv, r->opt.rna_min_spb, r->opt.rna_spb_max, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
 	} else{
-		ri = ri_idx_gen(r->fp.seq, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.hash_mode, r->opt.tc_quant, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
+		ri = ri_idx_gen(r->fp.seq, pore, r->opt.diff, r->opt.b, r->opt.w, r->opt.e, r->opt.n, r->opt.q, r->opt.n_buckets, r->opt.k, r->opt.fine_min, r->opt.fine_max, r->opt.fine_range, r->opt.tv_lambda, r->opt.pers_delta, r->opt.pers_delta2, r->opt.hash_mode, r->opt.tc_quant, r->opt.rna_rep_max_p, r->opt.flag, r->opt.mini_batch_size, n_threads, io_n_threads, r->opt.batch_size);
 	}
 
 	if (ri) {

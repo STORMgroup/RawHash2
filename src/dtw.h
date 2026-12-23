@@ -32,6 +32,7 @@ float DTW_global_diagonalbanded(const float* a_values, uint32_t a_length, const 
 float DTW_global_slantedbanded(const float* a_values, uint32_t a_length, const float* b_values, uint32_t b_length, int band_radius, bool exclude_last_element);
 float DTW_global_slantedbanded_antidiagonalwise(const float* a_values, uint32_t a_length, const float* b_values, uint32_t b_length, int band_radius, bool exclude_last_element);
 float DTW_semiglobal(const float* a_values, uint32_t a_length, const float* b_values, uint32_t b_length, bool exclude_last_element);
+float DTW_semiglobal_banded(const float* a_values, uint32_t a_length, const float* b_values, uint32_t b_length, int diag_off, int band_radius, float warp_pen);
 float DTW_semiglobal_slow(const float* a_values, uint32_t a_length, const float* b_values, uint32_t b_length, bool exclude_last_element);
 
 /* Traceback DTW variants - caller must free(result.alignment) */

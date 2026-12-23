@@ -106,11 +106,37 @@ static char *su_strdup_n(const char *s, size_t len)
 	return out;
 }
 
-static uint32_t su_intern_taxon(ri_su_t *su, uint32_t *cap, const char *name, size_t len)
+typedef struct { uint32_t *slots; size_t cap; } su_htab_t;
+static uint64_t su_fnv1a(const char *s, size_t len) {
+	uint64_t h = 1469598103934665603ULL;
+	for (size_t i = 0; i < len; ++i) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+	return h;
+}
+static void su_htab_init(su_htab_t *ht, size_t cap) {
+	ht->cap = cap; ht->slots = (uint32_t*)malloc(cap * sizeof(uint32_t));
+	memset(ht->slots, 0xff, cap * sizeof(uint32_t));
+}
+static void su_htab_grow(su_htab_t *ht, const ri_su_t *su) {
+	size_t ncap = ht->cap * 2, mask = ncap - 1;
+	uint32_t *ns = (uint32_t*)malloc(ncap * sizeof(uint32_t));
+	memset(ns, 0xff, ncap * sizeof(uint32_t));
+	for (uint32_t id = 0; id < su->n_taxa; ++id) {
+		size_t h = (size_t)su_fnv1a(su->taxon_names[id], strlen(su->taxon_names[id])) & mask;
+		while (ns[h] != UINT32_MAX) h = (h + 1) & mask;
+		ns[h] = id;
+	}
+	free(ht->slots); ht->slots = ns; ht->cap = ncap;
+}
+static uint32_t su_intern_taxon(ri_su_t *su, su_htab_t *ht, uint32_t *cap, const char *name, size_t len)
 {
-	for (uint32_t i = 0; i < su->n_taxa; ++i) {
-		if (strlen(su->taxon_names[i]) == len && memcmp(su->taxon_names[i], name, len) == 0)
-			return i;
+	if ((size_t)su->n_taxa * 2 >= ht->cap) su_htab_grow(ht, su);
+	size_t mask = ht->cap - 1;
+	size_t h = (size_t)su_fnv1a(name, len) & mask;
+	while (ht->slots[h] != UINT32_MAX) {
+		uint32_t id = ht->slots[h];
+		if (strlen(su->taxon_names[id]) == len && memcmp(su->taxon_names[id], name, len) == 0)
+			return id;
+		h = (h + 1) & mask;
 	}
 	if (su->n_taxa >= *cap) {
 		uint32_t ncap = (*cap == 0) ? 16 : (*cap * 2);
@@ -121,6 +147,7 @@ static uint32_t su_intern_taxon(ri_su_t *su, uint32_t *cap, const char *name, si
 	}
 	uint32_t id = su->n_taxa++;
 	su->taxon_names[id] = su_strdup_n(name, len);
+	ht->slots[h] = id;
 	return id;
 }
 
@@ -200,6 +227,14 @@ ri_su_t *ri_su_init(uint32_t n_seq, char *const *seq_names, const char *taxon_ma
                     double rel_tol, double min_abund, double alpha, double drift_alpha,
                     uint32_t min_reads, uint32_t test_freq, int use_samples)
 {
+	return ri_su_init_ex(n_seq, seq_names, taxon_map_path, rel_tol, min_abund, alpha,
+	                     drift_alpha, min_reads, test_freq, use_samples, 0);
+}
+
+ri_su_t *ri_su_init_ex(uint32_t n_seq, char *const *seq_names, const char *taxon_map_path,
+                       double rel_tol, double min_abund, double alpha, double drift_alpha,
+                       uint32_t min_reads, uint32_t test_freq, int use_samples, int rna_gene_mode)
+{
 	if (ri_su_validate_opts(rel_tol, min_abund, alpha, drift_alpha, min_reads, test_freq) != 0)
 		return NULL;
 
@@ -214,9 +249,12 @@ ri_su_t *ri_su_init(uint32_t n_seq, char *const *seq_names, const char *taxon_ma
 	su->min_reads = min_reads;
 	su->test_freq = test_freq;
 	su->use_samples = use_samples ? 1 : 0;
+	su->mode = 0;
+	su->tv_tol = 0.15;
 
 	su->seq_to_taxon = (uint32_t*)calloc(n_seq > 0 ? n_seq : 1, sizeof(uint32_t));
 	uint32_t tcap = 0;
+	su_htab_t ht; su_htab_init(&ht, 1024);
 
 	if (taxon_map_path && taxon_map_path[0] != '\0') {
 		size_t n_map = 0;
@@ -235,13 +273,13 @@ ri_su_t *ri_su_init(uint32_t n_seq, char *const *seq_names, const char *taxon_ma
 				}
 			}
 			if (found) {
-				su->seq_to_taxon[i] = su_intern_taxon(su, &tcap, found, strlen(found));
+				su->seq_to_taxon[i] = su_intern_taxon(su, &ht, &tcap, found, strlen(found));
 			} else {
 				const char *bar = strchr(cname, '|');
 				if (bar && bar > cname)
-					su->seq_to_taxon[i] = su_intern_taxon(su, &tcap, cname, (size_t)(bar - cname));
+					su->seq_to_taxon[i] = su_intern_taxon(su, &ht, &tcap, cname, (size_t)(bar - cname));
 				else
-					su->seq_to_taxon[i] = su_intern_taxon(su, &tcap, cname, strlen(cname));
+					su->seq_to_taxon[i] = su_intern_taxon(su, &ht, &tcap, cname, strlen(cname));
 			}
 		}
 		for (size_t j = 0; j < n_map; ++j) {
@@ -265,26 +303,51 @@ ri_su_t *ri_su_init(uint32_t n_seq, char *const *seq_names, const char *taxon_ma
 		}
 		for (uint32_t i = 0; i < n_seq; ++i) {
 			const char *cname = (seq_names && seq_names[i]) ? seq_names[i] : "";
+			if (rna_gene_mode && strncmp(cname, "DECOY_", 6) == 0) {
+				su->seq_to_taxon[i] = UINT32_MAX;
+				continue;
+			}
 			if (has_pipe) {
 				const char *bar = strchr(cname, '|');
-				if (bar && bar > cname)
-					su->seq_to_taxon[i] = su_intern_taxon(su, &tcap, cname, (size_t)(bar - cname));
-				else
-					su->seq_to_taxon[i] = su_intern_taxon(su, &tcap, cname, strlen(cname));
+				if (rna_gene_mode && bar) {
+					const char *g0 = bar + 1;
+					const char *bar2 = strchr(g0, '|');
+					size_t gl = bar2 ? (size_t)(bar2 - g0) : strlen(g0);
+					su->seq_to_taxon[i] = su_intern_taxon(su, &ht, &tcap, g0, gl);
+				} else if (bar && bar > cname) {
+					su->seq_to_taxon[i] = su_intern_taxon(su, &ht, &tcap, cname, (size_t)(bar - cname));
+				} else {
+					su->seq_to_taxon[i] = su_intern_taxon(su, &ht, &tcap, cname, strlen(cname));
+				}
 			} else {
-				su->seq_to_taxon[i] = su_intern_taxon(su, &tcap, cname, strlen(cname));
+				su->seq_to_taxon[i] = su_intern_taxon(su, &ht, &tcap, cname, strlen(cname));
 			}
 		}
 	}
 
 	if (su->n_taxa == 0) {
-		su_intern_taxon(su, &tcap, "unknown", 7);
+		su_intern_taxon(su, &ht, &tcap, "unknown", 7);
 	}
+	free(ht.slots);
 
 	su->taxon_w  = (double*)calloc(su->n_taxa, sizeof(double));
 	su->taxon_w2 = (double*)calloc(su->n_taxa, sizeof(double));
 	su->taxon_n  = (uint64_t*)calloc(su->n_taxa, sizeof(uint64_t));
 	return su;
+}
+
+void ri_su_set_mode(ri_su_t *su, int mode, double tv_tol)
+{
+	if (!su) return;
+	su->mode = (mode >= 0 && mode <= 2) ? mode : 0;
+	su->tv_tol = (tv_tol > 0.0 && tv_tol < 1.0) ? tv_tol : 0.15;
+	if (su->drift_margin <= 0.0) su->drift_margin = 0.05;
+}
+
+void ri_su_set_drift_margin(ri_su_t *su, double drift_margin)
+{
+	if (!su) return;
+	su->drift_margin = (drift_margin >= 0.0) ? drift_margin : 0.05;
 }
 
 void ri_su_destroy(ri_su_t *su)
@@ -355,7 +418,7 @@ static void su_push_snapshot(ri_su_t *su)
  *   - samples mode : Rao-Scott per-taxon delta-method variance two-sample chi^2 test
  *                    Q = sum_k (1 - p_bar_k) * (p_A,k - p_B,k)^2 / (Var_A(p_A,k) + Var_B(p_B,k)).
  * Returns 1 if significant drift is detected (hold stop), 0 otherwise. */
-static int su_split_half_drift(const ri_su_t *su)
+static int su_split_half_drift(ri_su_t *su)
 {
 	if (su->drift_alpha <= 0.0 || su->n_snaps < 2 || su->n_taxa < 2) return 0;
 
@@ -384,21 +447,55 @@ static int su_split_half_drift(const ri_su_t *su)
 		double tot = sa + sb;
 		double g = 0.0;
 		int n_active = 0;
+		double other_a = 0.0, other_b = 0.0;
 		for (size_t i = 0; i < K; ++i) {
 			double a = w_half[i];
 			double b = w_cur[i] - w_half[i];
 			if (a < 0.0) a = 0.0;
 			if (b < 0.0) b = 0.0;
 			double cs = a + b;
-			if (cs < 5.0) continue;
-			n_active++;
 			double ea = sa * cs / tot;
 			double eb = sb * cs / tot;
+			if (ea < 5.0 || eb < 5.0) { other_a += a; other_b += b; continue; }
+			n_active++;
 			if (a > 0.0 && ea > 0.0) g += 2.0 * a * log(a / ea);
 			if (b > 0.0 && eb > 0.0) g += 2.0 * b * log(b / eb);
 		}
+		double ocs = other_a + other_b;
+		if (ocs > 0.0) {
+			double oea = sa * ocs / tot, oeb = sb * ocs / tot;
+			if (oea >= 5.0 && oeb >= 5.0) {
+				n_active++;
+				if (other_a > 0.0) g += 2.0 * other_a * log(other_a / oea);
+				if (other_b > 0.0) g += 2.0 * other_b * log(other_b / oeb);
+			}
+		}
 		if (n_active < 2) return 0;
-		return (g > su_chi2_upper_crit(n_active - 1, su->drift_alpha)) ? 1 : 0;
+		int sig = (g > su_chi2_upper_crit(n_active - 1, su->drift_alpha)) ? 1 : 0;
+		if (su->mode > 0) {
+			double tv_obs = 0.0, tv_exp = 0.0;
+			double inv_n = (1.0 / sa) + (1.0 / sb);
+			const double c_half = 0.7978845608028654; /* sqrt(2/pi) */
+			for (size_t i = 0; i < K; ++i) {
+				double a = w_half[i];
+				double b = w_cur[i] - w_half[i];
+				if (a < 0.0) a = 0.0;
+				if (b < 0.0) b = 0.0;
+				if (a + b <= 0.0) continue;
+				double pa = a / sa, pb = b / sb;
+				double pbar = (a + b) / tot;
+				tv_obs += fabs(pa - pb);
+				if (pbar > 0.0 && pbar < 1.0)
+					tv_exp += c_half * sqrt(pbar * (1.0 - pbar) * inv_n);
+			}
+			tv_obs *= 0.5;
+			tv_exp *= 0.5;
+			su->last_tv_half_obs = tv_obs;
+			su->last_tv_half_exp = tv_exp;
+			double margin = (su->drift_margin > 0.0) ? su->drift_margin : 0.05;
+			return (sig && (tv_obs - tv_exp > margin)) ? 1 : 0;
+		}
+		return sig;
 	} else {
 		double s_tot = sa + sb;
 		double q_stat = 0.0;
@@ -440,7 +537,7 @@ int ri_su_update(ri_su_t *su, int mapped, uint32_t ref_id, uint32_t n_samples)
 	double w2 = w * w;
 
 	su->total_reads++;
-	if (mapped && ref_id < su->n_seq) {
+	if (mapped && ref_id < su->n_seq && su->seq_to_taxon[ref_id] < su->n_taxa) {
 		uint32_t tid = su->seq_to_taxon[ref_id];
 		su->mapped_reads++;
 		su->taxon_n[tid]++;
@@ -468,16 +565,48 @@ int ri_su_update(ri_su_t *su, int mapped, uint32_t ref_id, uint32_t n_samples)
 	 * uses Kish n_eff; for observed taxa, both the exemption check and precision check
 	 * use the per-taxon delta-method effective sample size (clamped conservatively by
 	 * Kish n_eff when taxon_n < 2). In reads mode both equal mapped_reads identically. */
-	double z = su_norm_ppf(1.0 - su->alpha / (2.0 * (double)su->n_taxa));
-	for (uint32_t i = 0; i < su->n_taxa; ++i) {
-		double phat = su->taxon_w[i] / su->total_mapped_w;
-		double n_eff_i = ri_su_taxon_effective_n(su, i);
-		double lo = 0.0, hi = 1.0;
-		su_wilson_ci(phat * n_eff_i, n_eff_i, z, &lo, &hi);
-		if (hi < su->min_abund) continue;
-		double worst_half = (hi - phat > phat - lo) ? (hi - phat) : (phat - lo);
-		if (phat <= 0.0 || worst_half > su->rel_tol * phat)
-			return 0;
+	if (su->mode == 1) {
+		/* Mode 1 (rna-profile): plug-in expected TV error + 0.5 * Good-Turing missing mass <= tv_tol */
+		double n_eff = su->use_samples ? n_eff_kish : (double)su->mapped_reads;
+		uint64_t n1 = 0;
+		double tv_plug = 0.0;
+		for (uint32_t i = 0; i < su->n_taxa; ++i) {
+			if (su->taxon_n[i] == 0) continue;
+			if (su->taxon_n[i] == 1) ++n1;
+			double p = su->taxon_w[i] / su->total_mapped_w;
+			if (p > 0.0 && p < 1.0)
+				tv_plug += sqrt(2.0 * p * (1.0 - p) / (3.14159265358979323846 * n_eff));
+		}
+		double est_tv = 0.5 * tv_plug + 0.5 * ((double)n1 / (double)su->mapped_reads);
+		if (est_tv > su->tv_tol) return 0;
+	} else if (su->mode == 2) {
+		/* Mode 2 (rna-prop): >= 95% of observed genes above min_abund within +/-rel_tol at marginal (1-alpha) */
+		double z = su_norm_ppf(1.0 - su->alpha * 0.5);
+		uint64_t n_above = 0, n_ok = 0;
+		for (uint32_t i = 0; i < su->n_taxa; ++i) {
+			if (su->taxon_n[i] == 0) continue;
+			double phat = su->taxon_w[i] / su->total_mapped_w;
+			if (phat < su->min_abund) continue;
+			++n_above;
+			double n_eff_i = ri_su_taxon_effective_n(su, i);
+			double lo = 0.0, hi = 1.0;
+			su_wilson_ci(phat * n_eff_i, n_eff_i, z, &lo, &hi);
+			double worst_half = (hi - phat > phat - lo) ? (hi - phat) : (phat - lo);
+			if (worst_half <= su->rel_tol * phat) ++n_ok;
+		}
+		if (n_above < 3 || (double)n_ok < 0.95 * (double)n_above) return 0;
+	} else {
+		double z = su_norm_ppf(1.0 - su->alpha / (2.0 * (double)su->n_taxa));
+		for (uint32_t i = 0; i < su->n_taxa; ++i) {
+			double phat = su->taxon_w[i] / su->total_mapped_w;
+			double n_eff_i = ri_su_taxon_effective_n(su, i);
+			double lo = 0.0, hi = 1.0;
+			su_wilson_ci(phat * n_eff_i, n_eff_i, z, &lo, &hi);
+			if (hi < su->min_abund) continue;
+			double worst_half = (hi - phat > phat - lo) ? (hi - phat) : (phat - lo);
+			if (phat <= 0.0 || worst_half > su->rel_tol * phat)
+				return 0;
+		}
 	}
 
 	/* Precision met: apply mapped-taxa-only split-half stationarity guard */
@@ -499,21 +628,45 @@ void ri_su_print_summary(const ri_su_t *su, FILE *fp)
 	double z = su_norm_ppf(1.0 - su->alpha / (2.0 * (double)su->n_taxa));
 	double ci_pct = 100.0 * (1.0 - su->alpha);
 	double unm_pct = (su->total_reads > 0) ? (100.0 * (double)su->unmapped_reads / (double)su->total_reads) : 0.0;
+	static const char *mode_names[3] = {"bonferroni", "rna-profile", "rna-prop"};
+	const char *mname = (su->mode >= 0 && su->mode <= 2) ? mode_names[su->mode] : "bonferroni";
 	fprintf(fp,
 	        "[M::sequence_until] %s after %llu total reads (%llu mapped, %llu unmapped [%.2f%%], "
-	        "n_eff_kish=%.1f, unit=%s, K=%u taxa, rel_tol=%.3f, min_abund=%.4f, alpha=%.3f, drift_holds=%llu)\n",
+	        "mode=%s, n_eff_kish=%.1f, unit=%s, K=%u taxa, rel_tol=%.3f, min_abund=%.4f, tv_tol=%.3f, alpha=%.3f, drift_holds=%llu)\n",
 	        su->stopped ? "STOP triggered" : "Stream ended (criterion not reached)",
 	        (unsigned long long)su->total_reads,
 	        (unsigned long long)su->mapped_reads,
 	        (unsigned long long)su->unmapped_reads,
 	        unm_pct,
+	        mname,
 	        n_eff_kish,
 	        su->use_samples ? "samples" : "reads",
 	        su->n_taxa,
 	        su->rel_tol,
 	        su->min_abund,
+	        su->tv_tol,
 	        su->alpha,
 	        (unsigned long long)su->drift_holds);
+	if (su->mapped_reads > 0 && (su->n_taxa > 64 || su->mode > 0)) {
+		uint64_t obs = 0, n1 = 0, n2 = 0;
+		double n_eff = su->use_samples ? n_eff_kish : (double)su->mapped_reads;
+		double tv_plug = 0.0;
+		for (uint32_t i = 0; i < su->n_taxa; ++i) {
+			if (su->taxon_n[i] == 0) continue;
+			++obs;
+			if (su->taxon_n[i] == 1) ++n1;
+			else if (su->taxon_n[i] == 2) ++n2;
+			double p = su->taxon_w[i] / su->total_mapped_w;
+			if (p > 0.0 && p < 1.0 && n_eff > 0.0)
+				tv_plug += sqrt(2.0 * p * (1.0 - p) / (3.14159265358979323846 * n_eff));
+		}
+		double chao1 = (double)obs + ((double)n1 * (double)n1) / (2.0 * (double)(n2 > 0 ? n2 : 1));
+		double gt_cov = 1.0 - (double)n1 / (double)su->mapped_reads;
+		double est_tv = 0.5 * tv_plug + 0.5 * ((double)n1 / (double)su->mapped_reads);
+		fprintf(fp, "[M::sequence_until]   transcriptome profile: obs_genes=%llu, Chao1=%.0f, GT_cov=%.4f, est_TV=%.4f, split_TV_obs=%.4f, split_TV_exp=%.4f, split_TV_excess=%.4f\n",
+		        (unsigned long long)obs, chao1, gt_cov, est_tv,
+		        su->last_tv_half_obs, su->last_tv_half_exp, su->last_tv_half_obs - su->last_tv_half_exp);
+	}
 	if (su->total_mapped_w > 0.0 && su->n_taxa <= 64) {
 		for (uint32_t i = 0; i < su->n_taxa; ++i) {
 			double phat = su->taxon_w[i] / su->total_mapped_w;

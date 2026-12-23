@@ -961,6 +961,22 @@ static float* normalize_signal_robust(void *km,
 	return norm;
 }
 
+static void ri_apply_raw_plateau_vals(const float *norm, const float *tv, uint32_t n_sig,
+                                      const uint32_t *pos, float *vals, uint32_t n_ext)
+{
+	for (uint32_t i = 0; i < n_ext; ++i) {
+		uint32_t p = pos[i];
+		if (p >= n_sig) continue;
+		float tv0 = tv[p];
+		uint32_t l = p, r = p;
+		while (l > 0 && fabsf(tv[l - 1] - tv0) < 1e-4f) --l;
+		while (r + 1 < n_sig && fabsf(tv[r + 1] - tv0) < 1e-4f) ++r;
+		double sum = 0.0;
+		for (uint32_t j = l; j <= r; ++j) sum += (double)norm[j];
+		vals[i] = (float)(sum / (double)(r - l + 1));
+	}
+}
+
 static inline void remap_nonstall_pos(uint32_t *pos, uint32_t n_pos, uint32_t eff_tail,
                                       const uint8_t *stall_blk, const uint32_t *nonstall_pref,
                                       uint32_t nb, uint32_t B)
@@ -1003,7 +1019,8 @@ void detect_events_persistence_ex(void *km,
                                   int is_full,
                                   uint32_t *non_stall_samples_out,
                                   int *regime_reset_out,
-                                  int *is_stall_chunk_out)
+                                  int *is_stall_chunk_out,
+                                  float **tv_chunk_out)
 {
 	*vals1_out = NULL; *pos1_out = NULL; *typ1_out = NULL; *n1_out = 0;
 	if (vals2_out) *vals2_out = NULL;
@@ -1013,6 +1030,7 @@ void detect_events_persistence_ex(void *km,
 	if (non_stall_samples_out) *non_stall_samples_out = s_len;
 	if (regime_reset_out)      *regime_reset_out = 0;
 	if (is_stall_chunk_out)    *is_stall_chunk_out = 0;
+	if (tv_chunk_out) *tv_chunk_out = NULL;
 	if (s_len == 0) return;
 
 	uint32_t non_stall_samples = s_len;
@@ -1020,8 +1038,10 @@ void detect_events_persistence_ex(void *km,
 	uint8_t *stall_blk = NULL;
 	uint32_t nb = 0, blk_sz = 250;
 	float *norm_new = NULL;
-	if (norm_mode > 0) {
-		norm_new = normalize_signal_robust(km, sig, s_len, norm_mode, is_full,
+	int raw_plat = (norm_mode & 0x100) ? 1 : 0;
+	int nm_base = norm_mode & 0xFF;
+	if (nm_base > 0) {
+		norm_new = normalize_signal_robust(km, sig, s_len, nm_base, is_full,
 		                                   mean_sum, std_dev_sum, n_events_sum,
 		                                   &non_stall_samples, &regime_reset, &is_stall_chunk,
 		                                   &stall_blk, &nb, &blk_sz);
@@ -1073,7 +1093,7 @@ void detect_events_persistence_ex(void *km,
 	int8_t *t1 = (int8_t*)ri_kmalloc(km, (size_t)tot_len * sizeof(int8_t));
 	uint32_t n1 = ri_persistent_extrema(tv, tot_len, delta, p1, v1, t1);
 
-	uint32_t spb_num = (norm_mode > 0) ? (non_stall_samples + eff_tail) : tot_len;
+	uint32_t spb_num = (nm_base > 0) ? (non_stall_samples + eff_tail) : tot_len;
 	if (tv_speed_scale > 0.0f && (prev_spb <= 0.0f || regime_reset) && ref_ext_per_bp > 0.05f && n1 >= 8 && spb_num >= 200) {
 		float spb0 = (float)spb_num / ((float)n1 / ref_ext_per_bp);
 		if (spb0 > piv * 1.03f) {
@@ -1084,7 +1104,9 @@ void detect_events_persistence_ex(void *km,
 			n1 = ri_persistent_extrema(tv, tot_len, delta, p1, v1, t1);
 		}
 	}
-	ri_kfree(km, norm);
+	if (raw_plat && n1 > 0) ri_apply_raw_plateau_vals(norm, tv, tot_len, p1, v1, n1);
+	float *norm_saved = (raw_plat && delta2 > 0.0f && vals2_out) ? norm : NULL;
+	if (!norm_saved) ri_kfree(km, norm);
 
 	uint32_t *nonstall_pref = NULL;
 	if (stall_blk && nb > 0) {
@@ -1106,6 +1128,7 @@ void detect_events_persistence_ex(void *km,
 		uint32_t *p2 = (uint32_t*)ri_kmalloc(km, (size_t)tot_len * sizeof(uint32_t));
 		int8_t *t2 = (int8_t*)ri_kmalloc(km, (size_t)tot_len * sizeof(int8_t));
 		uint32_t n2 = ri_persistent_extrema(tv, tot_len, delta2, p2, v2, t2);
+		if (norm_saved && n2 > 0) ri_apply_raw_plateau_vals(norm_saved, tv, tot_len, p2, v2, n2);
 		if (nonstall_pref && n2 > 0) remap_nonstall_pos(p2, n2, eff_tail, stall_blk, nonstall_pref, nb, blk_sz);
 		if (n2 == 0) {
 			ri_kfree(km, v2); ri_kfree(km, p2); ri_kfree(km, t2);
@@ -1113,7 +1136,91 @@ void detect_events_persistence_ex(void *km,
 		}
 		*vals2_out = v2; *pos2_out = p2; *typ2_out = t2; *n2_out = n2;
 	}
+	if (norm_saved)    ri_kfree(km, norm_saved);
 	if (nonstall_pref) ri_kfree(km, nonstall_pref);
 	if (stall_blk)     ri_kfree(km, stall_blk);
+	if (tv_chunk_out && s_len > 0 && eff_tail + s_len <= tot_len) {
+		float *tc = (float*)ri_kmalloc(km, (size_t)s_len * sizeof(float));
+		memcpy(tc, tv + eff_tail, (size_t)s_len * sizeof(float));
+		*tv_chunk_out = tc;
+	}
 	ri_kfree(km, tv);
 }
+
+
+static int rna_flt_cmp(const void *a, const void *b) {
+    float fa = *(const float*)a, fb = *(const float*)b;
+    return (fa > fb) - (fa < fb);
+}
+
+uint32_t ri_detect_rna_polya_end(const float *sig, uint32_t len) {
+    const uint32_t bs = 200;
+    /* Strictly causal streaming detector: evaluates 200-sample blocks online
+     * without looking past block (bi + 2) or total read length. */
+    if (!sig || len < 1200) return 0;
+    uint32_t max_b = len / bs;
+    if (max_b > 250) max_b = 250; /* cap scan at first 12.5 s (50k samples) */
+    if (max_b < 6) return 0;
+    int seen_flat = 0, body_run = 0;
+    float tmp[200];
+    for (uint32_t bi = 0; bi < max_b; ++bi) {
+        memcpy(tmp, sig + bi * bs, bs * sizeof(float));
+        qsort(tmp, bs, sizeof(float), rna_flt_cmp);
+        float med = tmp[100];
+        float iqr = tmp[150] - tmp[50];
+        float rng = tmp[190] - tmp[10];
+        int fl = (iqr < 6.0f && med > 55.0f && med < 170.0f) ? 1 : 0;
+        int bd = (iqr >= 8.0f || rng >= 25.0f) ? 1 : 0;
+        if (fl) ++seen_flat;
+        if (bd) {
+            ++body_run;
+            if (seen_flat >= 2 && body_run >= 3) {
+                return (bi - 2) * bs;
+            }
+        } else {
+            body_run = 0;
+        }
+    }
+    return 0;
+}
+
+uint32_t ri_detect_rna_polya_causal(const float *sig, uint32_t len, uint32_t no_flat_timeout,
+                                    uint32_t *out_scan_samples, uint8_t *out_found) {
+    const uint32_t bs = 200;
+    if (out_found) *out_found = 0;
+    if (!sig || len < 1200) {
+        if (out_scan_samples) *out_scan_samples = len;
+        return 0;
+    }
+    uint32_t max_b = len / bs;
+    if (max_b > 250) max_b = 250;
+    int seen_flat = 0, body_run = 0;
+    float tmp[200];
+    for (uint32_t bi = 0; bi < max_b; ++bi) {
+        memcpy(tmp, sig + bi * bs, bs * sizeof(float));
+        qsort(tmp, bs, sizeof(float), rna_flt_cmp);
+        float med = tmp[100];
+        float iqr = tmp[150] - tmp[50];
+        float rng = tmp[190] - tmp[10];
+        int fl = (iqr < 6.0f && med > 55.0f && med < 170.0f) ? 1 : 0;
+        int bd = (iqr >= 8.0f || rng >= 25.0f) ? 1 : 0;
+        if (fl) ++seen_flat;
+        if (bd) {
+            ++body_run;
+            if (seen_flat >= 2 && body_run >= 3) {
+                if (out_scan_samples) *out_scan_samples = (bi + 1) * bs;
+                if (out_found) *out_found = 1;
+                return (bi - 2) * bs;
+            }
+        } else {
+            body_run = 0;
+        }
+        if (seen_flat == 0 && no_flat_timeout > 0 && (bi + 1) * bs >= no_flat_timeout) {
+            if (out_scan_samples) *out_scan_samples = (bi + 1) * bs;
+            return 0;
+        }
+    }
+    if (out_scan_samples) *out_scan_samples = (len < 50000u) ? len : 50000u;
+    return 0;
+}
+

@@ -80,6 +80,117 @@ static void ri_tbuf_destroy(ri_tbuf_t *b)
  *               		a[i].x = strand | ref_id | ref_pos
  *               		a[i].y = flags  | q_span | q_pos
  */
+static int ri_ext_bsearch(const ri_ref_ext_t *a, int n, uint32_t bp) {
+	int lo = 0, hi = n;
+	while (lo < hi) {
+		int mid = lo + ((hi - lo) >> 1);
+		if ((a[mid].pos_type & 0x3FFFFFFFu) < bp) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
+}
+
+
+static void rna_znorm_buf(const float *src, int n, float *dst) {
+	double s = 0.0, s2 = 0.0;
+	for (int i = 0; i < n; ++i) { s += src[i]; s2 += (double)src[i] * src[i]; }
+	float mu = (float)(s / (double)n);
+	double var = s2 / (double)n - (double)mu * mu;
+	float isd = (var > 1e-4) ? (float)(1.0 / sqrt(var)) : 1.0f;
+	for (int i = 0; i < n; ++i) dst[i] = (src[i] - mu) * isd;
+}
+
+static float ri_banded_ext_sw(const ri_ref_ext_t *q, int nq,
+                              const ri_ref_ext_t *r, int nr,
+                              int r_off, int band, float gap_pen, float pair_gap, float scale_inv, int z_norm) {
+	if (nq <= 0 || nr <= 0) return 0.0f;
+	float q_mu = 0.0f, q_isd = 1.0f, r_mu = 0.0f, r_isd = 1.0f;
+	if (z_norm && nq >= 12) {
+		double qs = 0.0, q2 = 0.0;
+		for (int i = 0; i < nq; ++i) { qs += q[i].val; q2 += (double)q[i].val * q[i].val; }
+		q_mu = (float)(qs / nq);
+		double qv = q2 / nq - (double)q_mu * q_mu;
+		if (qv > 0.04) q_isd = (float)(1.0 / sqrt(qv));
+		int r_lo = 1 + r_off - band - 1; if (r_lo < 0) r_lo = 0;
+		int r_hi = nq + r_off + band;    if (r_hi > nr) r_hi = nr;
+		int rc = 0; double rs = 0.0, r2 = 0.0;
+		for (int j = r_lo; j < r_hi; ++j) {
+			if (r[j].pos_type & 0x40000000u) continue;
+			rs += r[j].val; r2 += (double)r[j].val * r[j].val; ++rc;
+		}
+		if (rc >= 12) {
+			r_mu = (float)(rs / rc);
+			double rv = r2 / rc - (double)r_mu * r_mu;
+			if (rv > 0.04) r_isd = (float)(1.0 / sqrt(rv));
+		}
+	}
+	int W = 2 * band + 1;
+	int use_pair = (pair_gap > 0.0f);
+	float st_prev2[256], st_prev[256], st_curr[256];
+	float *prev2 = (W + 4 <= 256) ? st_prev2 : (float*)malloc((size_t)(W + 4) * sizeof(float));
+	float *prev  = (W + 4 <= 256) ? st_prev  : (float*)malloc((size_t)(W + 4) * sizeof(float));
+	float *curr  = (W + 4 <= 256) ? st_curr  : (float*)malloc((size_t)(W + 4) * sizeof(float));
+	memset(prev2, 0, (size_t)(W + 4) * sizeof(float));
+	memset(prev,  0, (size_t)(W + 4) * sizeof(float));
+	float best = 0.0f;
+	for (int i = 1; i <= nq; ++i) {
+		float qvi = (q[i - 1].val - q_mu) * q_isd;
+		uint32_t qti = q[i - 1].pos_type & 0x80000000u;
+		int j_base = i + r_off - band;
+		int b0 = (1 - j_base > 0) ? (1 - j_base) : 0;
+		int b1 = (nr - j_base < W - 1) ? (nr - j_base) : (W - 1);
+		if (b0 > b1 || b0 >= W || b1 < 0) {
+			memset(curr, 0, (size_t)W * sizeof(float));
+			float *tf = prev2; prev2 = prev; prev = curr; curr = tf;
+			continue;
+		}
+		if (b0 > 0) memset(curr, 0, (size_t)b0 * sizeof(float));
+		if (b1 + 1 < W) memset(curr + (b1 + 1), 0, (size_t)(W - 1 - b1) * sizeof(float));
+		float left = 0.0f;
+		for (int b = b0; b <= b1; ++b) {
+			int j = j_base + b;
+			const ri_ref_ext_t *rj = &r[j - 1];
+			float d_sc;
+			if (rj->pos_type & 0x40000000u) {
+				d_sc = 0.0f;
+			} else if (qti == (rj->pos_type & 0x80000000u)) {
+				float diff = fabsf(qvi - (rj->val - r_mu) * r_isd);
+				d_sc = 1.0f - diff * scale_inv;
+				float min_dsc = (scale_inv > 2.2f) ? -1.5f : -1.0f;
+				if (d_sc < min_dsc) d_sc = min_dsc;
+			} else {
+				d_sc = -2.0f;
+			}
+			float v = prev[b] + d_sc;
+			if (v < 0.0f) v = 0.0f;
+			if (b + 1 < W) {
+				float up = prev[b + 1] - gap_pen;
+				if (up > v) v = up;
+			}
+			if (b > b0) {
+				float lf = left - gap_pen;
+				if (lf > v) v = lf;
+			}
+			if (use_pair) {
+				if (i >= 2 && b + 2 < W) {
+					float up2 = prev2[b + 2] - pair_gap;
+					if (up2 > v) v = up2;
+				}
+				if (b >= b0 + 2) {
+					float lf2 = curr[b - 2] - pair_gap;
+					if (lf2 > v) v = lf2;
+				}
+			}
+			curr[b] = v;
+			left = v;
+			if (v > best) best = v;
+		}
+		float *tf = prev2; prev2 = prev; prev = curr; curr = tf;
+	}
+	if (W + 4 > 256) { free(prev2); free(prev); free(curr); }
+	return best;
+}
+
 static mm128_t *collect_seed_hits(void *km,
 								  int is_all_vs_all,
 								  int max_occ,
@@ -503,14 +614,22 @@ void ri_map_frag(const ri_idx_t *ri,
 		uint32_t non_stall_samples = s_len;
 		int regime_reset = 0, is_stall_chunk = 0;
 		int is_full = (opt->flag & RI_M_NO_ADAPTIVE) ? 1 : 0;
-		if (ov_len > 0 || opt->tv_speed_scale > 0.0f || opt->norm_mode > 0) {
+		float q_delta = (opt->q_pers_delta > 0.0f) ? opt->q_pers_delta : ri->pers_delta;
+		float q_delta2 = (ri->pers_delta2 > 0.0f && opt->q_pers_delta > 0.0f && ri->pers_delta > 0.0f)
+		               ? (opt->q_pers_delta * (ri->pers_delta2 / ri->pers_delta)) : ri->pers_delta2;
+		int nm_arg = opt->norm_mode | ((opt->flag & RI_M_RAW_PLAT_VAL) ? 0x100 : 0);
+		int want_tv_ev = (opt->rna_dtw_top_k > 0 && (ri->flag & RI_I_STORE_SIG) && ri->F && !(opt->flag & RI_M_ALL_CHAINS)) ? 1 : 0;
+		float *tv_chunk = NULL;
+		if (ov_len > 0 || opt->tv_speed_scale > 0.0f || nm_arg > 0 || want_tv_ev) {
 			detect_events_persistence_ex(b->km, s_len, sig, reg->tail_sig, ov_len,
-				opt->tv_lambda, opt->tv_speed_scale, opt->tv_pivot, prev_spb, rho_ref, ri->pers_delta, ri->pers_delta2,
+				opt->tv_lambda, opt->tv_speed_scale, opt->tv_pivot, prev_spb, rho_ref, q_delta, q_delta2,
 				mean_sum, std_dev_sum, n_events_sum,
 				&p_vals1, &p_pos1, &p_typ1, &p_n1,
 				&p_vals2, &p_pos2, &p_typ2, &p_n2,
-				opt->norm_mode, is_full, &non_stall_samples, &regime_reset, &is_stall_chunk);
+				nm_arg, is_full, &non_stall_samples, &regime_reset, &is_stall_chunk,
+				want_tv_ev ? &tv_chunk : NULL);
 			if (is_stall_chunk) {
+				if (tv_chunk) ri_kfree(b->km, tv_chunk);
 				reg->n_stall_chunks++;
 				reg->tail_len = 0;
 				return;
@@ -522,7 +641,7 @@ void ri_map_frag(const ri_idx_t *ri,
 				reg->cum_extrema = 0;
 			}
 		} else {
-			detect_events_persistence(b->km, s_len, sig, opt->tv_lambda, ri->pers_delta, ri->pers_delta2,
+			detect_events_persistence(b->km, s_len, sig, opt->tv_lambda, q_delta, ri->pers_delta2,
 				mean_sum, std_dev_sum, n_events_sum,
 				&p_vals1, &p_pos1, &p_typ1, &p_n1,
 				&p_vals2, &p_pos2, &p_typ2, &p_n2);
@@ -583,8 +702,9 @@ void ri_map_frag(const ri_idx_t *ri,
 			float inv_rho = 1.0f / rho;
 			for (uint32_t pi = 0; pi < p_n1; ++pi) p_pos1[pi] = (uint32_t)((float)pi * inv_rho + 0.5f);
 			float spb_est = (n_new_ext1 >= 4) ? ((float)s_len / ((float)n_new_ext1 * inv_rho)) : spb;
+			float spb_hi_neg = (opt->rna_spb_max > 5.0f) ? opt->rna_spb_max : 40.0f;
 			if (spb_est < 5.0f) spb_est = 5.0f;
-			if (spb_est > 40.0f) spb_est = 40.0f;
+			if (spb_est > spb_hi_neg) spb_est = spb_hi_neg;
 			for (uint32_t pi = 0; pi < p_n2; ++pi) p_pos2[pi] = (uint32_t)((float)p_pos2[pi] / spb_est + 0.5f);
 			n_chunk_bp = (n_new_ext1 >= 4) ? (uint32_t)((float)n_new_ext1 * inv_rho + 0.5f) : (uint32_t)((float)s_len / spb + 0.5f);
 			if (ov_len > 0 && p_n1 > n_new_ext1) q_pos_shift = -(int32_t)((float)(p_n1 - n_new_ext1) * inv_rho + 0.5f);
@@ -597,8 +717,9 @@ void ri_map_frag(const ri_idx_t *ri,
 			float rho = (opt->speed_inv >= 0.99f && ri->ref_ext_per_bp > 0.05f) ? ri->ref_ext_per_bp : opt->speed_inv;
 			float prior_bp = 20.0f;
 			float spb_est = ((float)reg->cum_samples + prior_bp * spb) / ((float)reg->cum_extrema / rho + prior_bp);
+			float spb_hi_pos = (opt->rna_spb_max > 5.0f) ? opt->rna_spb_max : 40.0f;
 			if (spb_est < 5.0f) spb_est = 5.0f;
-			if (spb_est > 40.0f) spb_est = 40.0f;
+			if (spb_est > spb_hi_pos) spb_est = spb_hi_pos;
 			for (uint32_t pi = 0; pi < p_n1; ++pi) p_pos1[pi] = (uint32_t)((float)p_pos1[pi] / spb_est + 0.5f);
 			for (uint32_t pi = 0; pi < p_n2; ++pi) p_pos2[pi] = (uint32_t)((float)p_pos2[pi] / spb_est + 0.5f);
 			n_chunk_bp = (uint32_t)((float)eff_s_len / spb_est + 0.5f);
@@ -611,6 +732,36 @@ void ri_map_frag(const ri_idx_t *ri,
 		}
 		if (n_chunk_bp == 0) n_chunk_bp = 1;
 		n_events = n_chunk_bp;
+		if (tv_chunk) {
+			reg->events = (float*)ri_krealloc(b->km, reg->events, (size_t)(reg->offset + n_events) * sizeof(float));
+			for (uint32_t bi = 0; bi < n_events; ++bi) {
+				uint32_t s0 = (uint32_t)((uint64_t)bi * s_len / n_events);
+				uint32_t s1 = (uint32_t)((uint64_t)(bi + 1) * s_len / n_events);
+				if (s1 <= s0) s1 = (s0 < s_len) ? (s0 + 1) : s_len;
+				double acc = 0.0;
+				for (uint32_t si = s0; si < s1; ++si) acc += tv_chunk[si];
+				reg->events[reg->offset + bi] = (float)(acc / (double)(s1 - s0));
+			}
+			ri_kfree(b->km, tv_chunk);
+			tv_chunk = NULL;
+		}
+		if ((opt->flag & RI_M_VERIFY_EXT_DP) && (ri->flag & RI_I_STORE_EXT) && p_n1 > 0 && n_new_ext1 > 0) {
+			uint32_t idx_new = (p_n1 > n_new_ext1) ? (p_n1 - n_new_ext1) : 0;
+			uint32_t add_n = p_n1 - idx_new;
+			if (reg->n_q_ext + add_n > reg->m_q_ext) {
+				uint32_t nm = reg->m_q_ext ? reg->m_q_ext : 256;
+				while (nm < reg->n_q_ext + add_n) nm *= 2;
+				reg->q_ext = (ri_ref_ext_t*)realloc(reg->q_ext, (size_t)nm * sizeof(ri_ref_ext_t));
+				reg->m_q_ext = nm;
+			}
+			for (uint32_t k = idx_new; k < p_n1; ++k) {
+				int32_t gp = (int32_t)reg->offset + (int32_t)p_pos1[k] + q_pos_shift;
+				if (gp < 0) gp = 0;
+				reg->q_ext[reg->n_q_ext].val = p_vals1[k];
+				reg->q_ext[reg->n_q_ext].pos_type = ((uint32_t)gp & 0x3FFFFFFFu) | (p_typ1[k] > 0 ? 0x80000000u : 0u);
+				reg->n_q_ext++;
+			}
+		}
 	} else {
 		/* Legacy t-test event detection.
 		 * For non-ext_pk paths, skip_first_events is applied after generation. */
@@ -627,6 +778,27 @@ void ri_map_frag(const ri_idx_t *ri,
 	#ifdef PROFILERH
 	ri_signaltime += ri_realtime() - signal_t;
 	#endif
+
+	if (use_persistence && (ri->flag & RI_I_RNA) && (opt->flag & RI_M_RNA_EARLY_ER) && (opt->rna_min_spb > 0.0f || opt->rna_spb_max > 0.0f) && !(opt->flag & RI_M_ALL_CHAINS)) {
+		float er_chk = (reg->offset + n_events > 0) ? ((float)reg->proc_samples / (float)(reg->offset + n_events)) : 0.0f;
+		float er_cut = (opt->flag & RI_M_NO_ADAPTIVE) ? opt->rna_min_spb
+		             : ((reg->n_chunks_proc <= 1) ? (opt->rna_min_spb - 4.0f) : (opt->rna_min_spb - 1.5f));
+		float er_max_cut = (opt->flag & RI_M_NO_ADAPTIVE) ? opt->rna_spb_max
+		                 : ((reg->n_chunks_proc <= 1) ? (opt->rna_spb_max + 20.0f) : (opt->rna_spb_max + 10.0f));
+		int fail_lo = (opt->rna_min_spb > 0.0f && er_chk < er_cut);
+		int fail_hi = (opt->rna_spb_max > 0.0f && er_chk > er_max_cut);
+		if (fail_lo || fail_hi) {
+			reg->offset += n_events;
+			reg->early_abort = 1;
+			if (p_vals1) ri_kfree(b->km, p_vals1);
+			if (p_pos1)  ri_kfree(b->km, p_pos1);
+			if (p_typ1)  ri_kfree(b->km, p_typ1);
+			if (p_vals2) ri_kfree(b->km, p_vals2);
+			if (p_pos2)  ri_kfree(b->km, p_pos2);
+			if (p_typ2)  ri_kfree(b->km, p_typ2);
+			return;
+		}
+	}
 
 	if (use_persistence) {
 		uint32_t min_p_need = ((ri->flag & RI_I_HASHMODE) && ri->hash_mode == 3) ? (uint32_t)(ri->e + 1) : (uint32_t)ri->e;
@@ -668,13 +840,13 @@ void ri_map_frag(const ri_idx_t *ri,
 			                     ri->diff, w_q, ri->e, ri->q, ri->n_buckets, ri->k,
 			                     ri->fine_min, ri->fine_max, ri->fine_range,
 			                     has_scale2, 0, ri->hash_mode, ri->tc_quant, 0,
-			                     opt->probe_budget, opt->probe_margin, &riv);
+			                     opt->probe_budget, opt->probe_margin, NULL, &riv);
 			if (has_scale2) {
 				ri_sketch_extrema_ex(b->km, p_vals2, p_pos2, p_typ2, 0, 0, p_n2,
 				                     ri->diff, w_q, ri->e, ri->q, ri->n_buckets, ri->k,
 				                     ri->fine_min, ri->fine_max, ri->fine_range,
 				                     1, 1, ri->hash_mode, ri->tc_quant, 0,
-				                     opt->probe_budget, opt->probe_margin, &riv);
+				                     opt->probe_budget, opt->probe_margin, NULL, &riv);
 			}
 		} else {
 			if (p_n1 >= (uint32_t)ri->e)
@@ -805,8 +977,546 @@ void ri_map_frag(const ri_idx_t *ri,
 	//Find primary chains
 	reg->creg = mm_gen_regs(b->km, hash, reg->offset+n_events, reg->n_cregs, u, seed_hits);
 	if (rep_len < 0) rep_len = 0;
+	typedef struct { int n_rec; uint32_t rid[6]; int32_t as[6], cnt[6], rs[6], re[6], qs[6], qe[6]; } rna_grec_t;
+	rna_grec_t gene_recs[128];
+	int has_gene_recs = 0;
+	int use_tiled = (opt->flag & RI_M_RNA_TILED_VERIFY) ? 1 : 0;
+	if ((opt->flag & RI_M_RNA_GENE_COLLAPSE) && !(opt->flag & RI_M_ALL_CHAINS) && reg->n_cregs > 0) {
+		/* Collapse same-gene isoform chains BEFORE mm_set_parent_ex; optionally merge non-overlapping
+		 * same-gene chains and retain distinct anchored records per gene for verification. */
+		int max_kept = use_tiled ? 128 : ((opt->flag & (RI_M_RNA_DUMP_CHAINS | RI_M_VERIFY_EXT_DP)) ? 64 : 32);
+		int max_rec = use_tiled ? 6 : 4;
+		int kept = 0, any_merged = 0;
+		has_gene_recs = 1;
+		for (int ci = 0; ci < reg->n_cregs; ++ci) {
+			const char *g1; size_t l1;
+			const char *nm1 = ri->seq[reg->creg[ci].rid].name;
+			const char *p1 = strchr(nm1, '|');
+			if (!p1) { g1 = nm1; l1 = strlen(nm1); }
+			else { const char *p2 = strchr(p1 + 1, '|'); g1 = p1 + 1; l1 = p2 ? (size_t)(p2 - (p1 + 1)) : strlen(p1 + 1); }
+			int hit_j = -1;
+			for (int kj = 0; kj < kept; ++kj) {
+				const char *g2; size_t l2;
+				const char *nm2 = ri->seq[reg->creg[kj].rid].name;
+				const char *q1 = strchr(nm2, '|');
+				if (!q1) { g2 = nm2; l2 = strlen(nm2); }
+				else { const char *q2 = strchr(q1 + 1, '|'); g2 = q1 + 1; l2 = q2 ? (size_t)(q2 - (q1 + 1)) : strlen(q1 + 1); }
+				if (l1 == l2 && memcmp(g1, g2, l1) == 0) { hit_j = kj; break; }
+			}
+			if (hit_j < 0) {
+				if (kept < max_kept) {
+					if (kept != ci) reg->creg[kept] = reg->creg[ci];
+					gene_recs[kept].n_rec = 1;
+					gene_recs[kept].rid[0] = (uint32_t)reg->creg[ci].rid;
+					gene_recs[kept].as[0]  = reg->creg[ci].as;
+					gene_recs[kept].cnt[0] = reg->creg[ci].cnt;
+					gene_recs[kept].rs[0]  = reg->creg[ci].rs;
+					gene_recs[kept].re[0]  = reg->creg[ci].re;
+					gene_recs[kept].qs[0]  = reg->creg[ci].qs;
+					gene_recs[kept].qe[0]  = reg->creg[ci].qe;
+					++kept;
+				}
+			} else if (opt->flag & RI_M_RNA_MERGE_CHAINS) {
+				rna_grec_t *gr = &gene_recs[hit_j];
+				uint32_t cur_rid = (uint32_t)reg->creg[ci].rid;
+				int32_t qs1 = reg->creg[hit_j].qs, qe1 = reg->creg[hit_j].qe;
+				int32_t qs2 = reg->creg[ci].qs,    qe2 = reg->creg[ci].qe;
+				int32_t ov = ((qe1 < qe2 ? qe1 : qe2) - (qs1 > qs2 ? qs1 : qs2));
+				int32_t lmin = ((qe1 - qs1) < (qe2 - qs2)) ? (qe1 - qs1) : (qe2 - qs2);
+				int non_ov = (ov < 50 && (lmin <= 0 || ov * 4 < lmin));
+				int seen_r = 0;
+				for (int rk = 0; rk < gr->n_rec; ++rk) {
+					if (gr->rid[rk] == cur_rid) {
+						if (!use_tiled) { seen_r = 1; break; }
+						/* In tiled mode, allow multiple non-overlapping chain pieces on same rid (e.g. exon skip) */
+						int32_t rov = ((gr->qe[rk] < qe2 ? gr->qe[rk] : qe2) - (gr->qs[rk] > qs2 ? gr->qs[rk] : qs2));
+						if (rov >= 50) { seen_r = 1; break; }
+					}
+				}
+				if (!seen_r && gr->n_rec < max_rec) {
+					int idx_r = gr->n_rec++;
+					gr->rid[idx_r] = cur_rid;
+					gr->as[idx_r]  = reg->creg[ci].as;
+					gr->cnt[idx_r] = reg->creg[ci].cnt;
+					gr->rs[idx_r]  = reg->creg[ci].rs;
+					gr->re[idx_r]  = reg->creg[ci].re;
+					gr->qs[idx_r]  = qs2;
+					gr->qe[idx_r]  = qe2;
+				}
+				int allow_merge = non_ov;
+				if (use_tiled && allow_merge) {
+					/* Guard against giant-gene random noise accumulation:
+					 * require meaningful chain score >= 32, and if same rid require collinearity within 2.5kb */
+					if (reg->creg[ci].score < 32) {
+						allow_merge = 0;
+					} else if (cur_rid == (uint32_t)reg->creg[hit_j].rid) {
+						int32_t rs1 = reg->creg[hit_j].rs, re1 = reg->creg[hit_j].re;
+						int32_t rs2 = reg->creg[ci].rs,    re2 = reg->creg[ci].re;
+						int col_fwd = (qs2 >= qe1 - 50 && rs2 >= re1 - 50 && abs((rs2 - re1) - (qs2 - qe1)) < 2500);
+						int col_bwd = (qe2 <= qs1 + 50 && re2 <= rs1 + 50 && abs((rs1 - re2) - (qs1 - qe2)) < 2500);
+						if (!col_fwd && !col_bwd) allow_merge = 0;
+					}
+				}
+				if (allow_merge) {
+					reg->creg[hit_j].score += reg->creg[ci].score;
+					reg->creg[hit_j].cnt   += reg->creg[ci].cnt;
+					if (qs2 < reg->creg[hit_j].qs) reg->creg[hit_j].qs = qs2;
+					if (qe2 > reg->creg[hit_j].qe) reg->creg[hit_j].qe = qe2;
+					any_merged = 1;
+				}
+			}
+		}
+		reg->n_cregs = kept;
+		if (any_merged && kept > 1) {
+			for (int a = 1; a < kept; ++a) {
+				mm_reg1_t key_c = reg->creg[a];
+				rna_grec_t key_g = gene_recs[a];
+				int b_i = a - 1;
+				while (b_i >= 0 && reg->creg[b_i].score < key_c.score) {
+					reg->creg[b_i + 1] = reg->creg[b_i];
+					gene_recs[b_i + 1] = gene_recs[b_i];
+					--b_i;
+				}
+				reg->creg[b_i + 1] = key_c;
+				gene_recs[b_i + 1] = key_g;
+			}
+		}
+	}
+	if ((opt->flag & RI_M_RNA_DUMP_CHAINS) && qname) {
+		int max_d = reg->n_cregs < 50 ? reg->n_cregs : 50;
+		flockfile(stderr);
+		fprintf(stderr, "RNACHAINS\t%s\t%d\t%u\t%llu", qname, reg->n_cregs, reg->offset + n_events, (unsigned long long)reg->proc_samples);
+		for (int di = 0; di < max_d; ++di) {
+			const char *nm = ri->seq[reg->creg[di].rid].name;
+			const char *p1 = strchr(nm, '|');
+			const char *gid = p1 ? (p1 + 1) : nm;
+			const char *p2 = p1 ? strchr(gid, '|') : NULL;
+			int gl = p2 ? (int)(p2 - gid) : (int)strlen(gid);
+			int tl = p1 ? (int)(p1 - nm) : (int)strlen(nm); fprintf(stderr, "%c%.*s:%.*s:%d:%d:%d-%d:%d-%d", di == 0 ? '\t' : ',', tl, nm, gl, gid, reg->creg[di].score, reg->creg[di].cnt, reg->creg[di].rs, reg->creg[di].re, reg->creg[di].qs, reg->creg[di].qe);
+		}
+		fputc('\n', stderr);
+		funlockfile(stderr);
+	}
 	mm_set_parent_ex(b->km, opt->mask_level, opt->mask_len, reg->n_cregs, reg->creg, opt->flag&RI_M_HARD_MLEVEL, opt->alt_drop, opt->bw);
-	if(!(opt->flag&RI_M_ALL_CHAINS))
+	int dp_accepted = 0;
+	int dp_rejected = 0;
+	reg->verified_or_highmq = 0;
+	reg->grp_accepted = 0;
+	reg->accept_path = 0;
+	if (reg->tied_genes) { free(reg->tied_genes); reg->tied_genes = NULL; reg->has_tied_creg = 0; }
+	if ((opt->flag & RI_M_VERIFY_EXT_DP) && (ri->flag & RI_I_STORE_EXT) && !(opt->flag & RI_M_ALL_CHAINS) && reg->n_cregs > 0) {
+		float er_now = (reg->offset + n_events > 0) ? ((float)reg->proc_samples / (float)(reg->offset + n_events)) : 0.0f;
+		int pass_er_now = ((opt->rna_min_spb <= 0.0f) || (er_now >= opt->rna_min_spb)) &&
+		                  ((opt->rna_spb_max <= 0.0f) || (er_now <= opt->rna_spb_max));
+		if (pass_er_now) {
+			mm_set_mapq(b->km, reg->n_cregs, reg->creg, opt->min_chaining_score, rep_len, 0);
+			int is_er_border = (opt->rna_border_spb > 0.0f && er_now < opt->rna_border_spb);
+			int need_dp = (reg->creg[0].mapq < opt->verify_skip_mq);
+			if (!need_dp && is_er_border && reg->creg[0].mapq < 45) need_dp = 1;
+			if (!need_dp && !(opt->flag & RI_M_NO_ADAPTIVE) && reg->n_chunks_proc <= 1 && (reg->creg[0].mapq < 60 || reg->creg[0].score < 120))
+				need_dp = 1;
+			if (!need_dp && opt->rna_min_chain_ext > 0 && reg->n_q_ext < (uint32_t)opt->rna_min_chain_ext)
+				need_dp = 1;
+			if (!need_dp) {
+				reg->verified_or_highmq = 1;
+				reg->accept_path = 1;
+			} else if (reg->n_q_ext < ((opt->flag & RI_M_RNA_SHORT_VERIFY) ? 24u : 40u)) {
+				if (opt->flag & RI_M_RNA_STRICT_VERIFY) {
+					dp_rejected = 1;
+				} else {
+					reg->verified_or_highmq = 1;
+				}
+			} else {
+				int max_c = use_tiled ? 128 : 64;
+				int n_cand = (reg->n_cregs < opt->verify_top_k) ? reg->n_cregs : opt->verify_top_k;
+				if (n_cand > max_c) n_cand = max_c;
+				float cand_sc[128];
+				float v1 = -1.0f, v2 = 0.0f;
+				int best_i = -1;
+				int nq_tot = (int)reg->n_q_ext;
+				const int half_w = 220; /* <=440 extrema (~1.3 kb) for legacy single-window mode */
+				int n_tiles = 1, tile_s[8], tile_e[8];
+				if (use_tiled) {
+					if (nq_tot <= 520) {
+						n_tiles = 1; tile_s[0] = 0; tile_e[0] = nq_tot;
+					} else {
+						int tw = 400;
+						n_tiles = (nq_tot + tw - 1) / tw;
+						if (n_tiles > 8) n_tiles = 8;
+						if (nq_tot <= n_tiles * tw) {
+							for (int ti = 0; ti < n_tiles; ++ti) {
+								tile_s[ti] = ti * tw;
+								tile_e[ti] = (tile_s[ti] + tw < nq_tot) ? (tile_s[ti] + tw) : nq_tot;
+							}
+						} else {
+							/* Evenly sample 8 disjoint 400-extrema windows across very long (>10 kb) reads */
+							for (int ti = 0; ti < n_tiles; ++ti) {
+								int ts = (int)((int64_t)ti * (nq_tot - tw) / (n_tiles - 1));
+								tile_s[ti] = ts;
+								tile_e[ti] = ts + tw;
+							}
+						}
+					}
+				}
+				for (int ci = 0; ci < n_cand; ++ci) {
+					int n_r = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].n_rec : 1;
+					float best_sc_g = -1.0f;
+					if (!use_tiled) {
+						for (int rk = 0; rk < n_r; ++rk) {
+							uint32_t rid = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].rid[rk] : (uint32_t)reg->creg[ci].rid;
+							int32_t c_qs = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].qs[rk]  : reg->creg[ci].qs;
+							int32_t c_qe = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].qe[rk]  : reg->creg[ci].qe;
+							int32_t c_rs = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].rs[rk]  : reg->creg[ci].rs;
+							int32_t c_re = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].re[rk]  : reg->creg[ci].re;
+							uint64_t r0 = ri->ref_ext_off[rid], r1 = ri->ref_ext_off[rid + 1];
+							int nr = (int)(r1 - r0);
+							if (nr <= 0) continue;
+							uint32_t qmid = (uint32_t)((c_qs + c_qe) / 2);
+							uint32_t rmid = (uint32_t)((c_rs + c_re) / 2);
+							int qi_m = ri_ext_bsearch(reg->q_ext, nq_tot, qmid);
+							int ri_m = ri_ext_bsearch(ri->ref_ext + r0, nr, rmid);
+							int qs_i = (qi_m > half_w) ? (qi_m - half_w) : 0;
+							int qe_i = (qi_m + half_w < nq_tot) ? (qi_m + half_w) : nq_tot;
+							int nq_sub = qe_i - qs_i;
+							float sc = ri_banded_ext_sw(reg->q_ext + qs_i, nq_sub, ri->ref_ext + r0, nr, ri_m - (qi_m - qs_i), opt->verify_band, opt->verify_gap_pen, opt->verify_pair_gap, opt->verify_scale_inv, (opt->flag & RI_M_RNA_VERIFY_ZNORM) ? 1 : 0);
+							if (sc > best_sc_g) best_sc_g = sc;
+						}
+					} else {
+						float tile_best[8] = {0,0,0,0,0,0,0,0};
+						for (int rk = 0; rk < n_r; ++rk) {
+							uint32_t rid = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].rid[rk] : (uint32_t)reg->creg[ci].rid;
+							int32_t c_as = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].as[rk]  : reg->creg[ci].as;
+							int32_t c_cnt= (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].cnt[rk] : reg->creg[ci].cnt;
+							uint64_t r0 = ri->ref_ext_off[rid], r1 = ri->ref_ext_off[rid + 1];
+							int nr = (int)(r1 - r0);
+							if (nr <= 0 || c_cnt <= 0 || !seed_hits) continue;
+							/* Map chain anchors to query extrema indices once */
+							int32_t aq0 = (int32_t)seed_hits[c_as].y;
+							int32_t aq1 = (int32_t)seed_hits[c_as + c_cnt - 1].y;
+							int qi_lo = ri_ext_bsearch(reg->q_ext, nq_tot, (uint32_t)(aq0 < aq1 ? aq0 : aq1));
+							int qi_hi = ri_ext_bsearch(reg->q_ext, nq_tot, (uint32_t)(aq0 > aq1 ? aq0 : aq1));
+							for (int ti = 0; ti < n_tiles; ++ti) {
+								int ts = tile_s[ti], te = tile_e[ti];
+								if (n_tiles > 1 && (qi_hi < ts - 140 || qi_lo > te + 140)) continue;
+								uint32_t tmid_q = reg->q_ext[(ts + te) / 2].pos_type & 0x3FFFFFFFu;
+								/* Find actual chain anchor closest to tile midpoint, plus endpoints in tile */
+								int best_k = c_as + c_cnt / 2;
+								int64_t best_d = (1LL << 60);
+								int first_k = -1, last_k = -1;
+								uint32_t t_qmin = reg->q_ext[ts].pos_type & 0x3FFFFFFFu;
+								uint32_t t_qmax = reg->q_ext[te - 1].pos_type & 0x3FFFFFFFu;
+								for (int ak = c_as; ak < c_as + c_cnt; ++ak) {
+									uint32_t aq = (uint32_t)seed_hits[ak].y;
+									int64_t d = (aq >= tmid_q) ? (int64_t)(aq - tmid_q) : (int64_t)(tmid_q - aq);
+									if (d < best_d) { best_d = d; best_k = ak; }
+									if (aq >= t_qmin && aq <= t_qmax) {
+										if (first_k < 0) first_k = ak;
+										last_k = ak;
+									}
+								}
+								/* Evaluate anchored at closest real anchor */
+								int qi_a = ri_ext_bsearch(reg->q_ext, nq_tot, (uint32_t)seed_hits[best_k].y);
+								int ri_a = ri_ext_bsearch(ri->ref_ext + r0, nr, (uint32_t)seed_hits[best_k].x);
+								int off0 = ri_a - (qi_a - ts);
+								float sc = ri_banded_ext_sw(reg->q_ext + ts, te - ts, ri->ref_ext + r0, nr, off0, opt->verify_band, opt->verify_gap_pen, opt->verify_pair_gap, opt->verify_scale_inv, (opt->flag & RI_M_RNA_VERIFY_ZNORM) ? 1 : 0);
+								if (sc > tile_best[ti]) tile_best[ti] = sc;
+								/* If chain anchors inside this tile shift diagonal by > band/2 (exon skip), also try endpoints */
+								if (first_k >= 0 && last_k > first_k) {
+									int qi_f = ri_ext_bsearch(reg->q_ext, nq_tot, (uint32_t)seed_hits[first_k].y);
+									int ri_f = ri_ext_bsearch(ri->ref_ext + r0, nr, (uint32_t)seed_hits[first_k].x);
+									int off_f = ri_f - (qi_f - ts);
+									if (abs(off_f - off0) > opt->verify_band / 2) {
+										float scf = ri_banded_ext_sw(reg->q_ext + ts, te - ts, ri->ref_ext + r0, nr, off_f, opt->verify_band, opt->verify_gap_pen, opt->verify_pair_gap, opt->verify_scale_inv, (opt->flag & RI_M_RNA_VERIFY_ZNORM) ? 1 : 0);
+										if (scf > tile_best[ti]) tile_best[ti] = scf;
+									}
+									int qi_l = ri_ext_bsearch(reg->q_ext, nq_tot, (uint32_t)seed_hits[last_k].y);
+									int ri_l = ri_ext_bsearch(ri->ref_ext + r0, nr, (uint32_t)seed_hits[last_k].x);
+									int off_l = ri_l - (qi_l - ts);
+									if (abs(off_l - off0) > opt->verify_band / 2 && abs(off_l - off_f) > opt->verify_band / 2) {
+										float scl = ri_banded_ext_sw(reg->q_ext + ts, te - ts, ri->ref_ext + r0, nr, off_l, opt->verify_band, opt->verify_gap_pen, opt->verify_pair_gap, opt->verify_scale_inv, (opt->flag & RI_M_RNA_VERIFY_ZNORM) ? 1 : 0);
+										if (scl > tile_best[ti]) tile_best[ti] = scl;
+									}
+								}
+							}
+						}
+						/* Combine disjoint tiles without random-noise inflation */
+						int best_ti = 0;
+						for (int ti = 1; ti < n_tiles; ++ti)
+							if (tile_best[ti] > tile_best[best_ti]) best_ti = ti;
+						best_sc_g = tile_best[best_ti];
+						float tfl = opt->verify_tile_floor;
+						for (int ti = 0; ti < n_tiles; ++ti) {
+							if (ti != best_ti && tile_best[ti] > tfl + 5.0f)
+								best_sc_g += (tile_best[ti] - tfl);
+						}
+					}
+					cand_sc[ci] = best_sc_g;
+					if (best_sc_g > v1) { v2 = (v1 > 0.0f ? v1 : 0.0f); v1 = best_sc_g; best_i = ci; }
+					else if (best_sc_g > v2) { v2 = best_sc_g; }
+				}
+				float margin = v1 - v2;
+				float ratio = (v1 > 1e-6f) ? (v2 / v1) : 1.0f;
+				if ((opt->flag & RI_M_RNA_DUMP_CHAINS) && qname) {
+					flockfile(stderr);
+					fprintf(stderr, "RNADP\t%s\t%d\t%d\t%d\t%.1f\t%.1f\t%.3f\t%d\t%s", qname, nq_tot, n_tiles, n_cand, v1, v2, ratio, best_i, best_i >= 0 ? ri->seq[reg->creg[best_i].rid].name : "*");
+					for (int di = 0; di < n_cand && di < 10; ++di) fprintf(stderr, "%c%s:%.1f", di==0?'\t':',', ri->seq[reg->creg[di].rid].name, cand_sc[di]);
+					fputc('\n', stderr); funlockfile(stderr);
+				}
+				float eff_min_v = opt->verify_min_v;
+				float eff_min_dv = opt->verify_min_dv;
+				float eff_max_ratio = opt->verify_max_ratio;
+				if ((opt->flag & RI_M_RNA_SHORT_VERIFY) && nq_tot < 110) {
+					float frac = (float)nq_tot / 110.0f;
+					eff_min_v = opt->verify_min_v * frac;
+					float v_fl = opt->verify_min_v * 0.57f; if (v_fl < 9.0f) v_fl = 9.0f;
+					if (eff_min_v < v_fl) eff_min_v = v_fl;
+					eff_min_dv = opt->verify_min_dv * frac;
+					float dv_fl = opt->verify_min_dv * 0.65f; if (dv_fl < 4.5f) dv_fl = 4.5f;
+					if (eff_min_dv < dv_fl) eff_min_dv = dv_fl;
+					if (v1 < opt->verify_min_v && eff_max_ratio > 0.65f) eff_max_ratio = 0.65f;
+				}
+				if (is_er_border) {
+					if (eff_min_v < 26.0f) eff_min_v = 26.0f;
+					if (eff_min_dv < 11.0f) eff_min_dv = 11.0f;
+				}
+				int pass_rat = (ratio <= eff_max_ratio) || (opt->verify_big_dv > 0.0f && margin >= opt->verify_big_dv && ratio <= 0.90f);
+				if (best_i >= 0 && v1 >= eff_min_v && margin >= eff_min_dv && pass_rat) {
+					if (best_i != 0) reg->creg[0] = reg->creg[best_i];
+					reg->creg[0].alignment_score = v1;
+					int mq;
+					if (opt->flag & RI_M_RNA_CAL_MAPQ) {
+						float eff_m = margin * (1.0f - ratio);
+						mq = (int)(6.0f + 0.55f * eff_m);
+						if (mq < 5) mq = 5;
+						if (mq > 50) mq = 50;
+					} else {
+						mq = 25 + (int)(1.5f * margin);
+						if (mq > 60) mq = 60;
+					}
+					reg->creg[0].mapq = mq;
+					reg->creg[0].parent = reg->creg[0].id;
+					reg->creg[0].subsc = (int)v2;
+					reg->n_cregs = 1;
+					dp_accepted = 1;
+					reg->verified_or_highmq = 1;
+					reg->accept_path = ((opt->flag & RI_M_RNA_SHORT_VERIFY) && nq_tot < 110) ? 3 : 2;
+					if (reg->tied_genes) { free(reg->tied_genes); reg->tied_genes = NULL; reg->has_tied_creg = 0; }
+				} else {
+					dp_rejected = 1;
+					if ((opt->flag & RI_M_RNA_GROUP_CALLS) && best_i >= 0 && v1 >= opt->verify_min_v) {
+						/* Check if strong top hit is near-tied with 2..6 genes (paralogs/readthroughs) */
+						int tied_idx[8]; int n_tied = 0;
+						float v_outside = 0.0f;
+						for (int ci = 0; ci < n_cand; ++ci) {
+							if (cand_sc[ci] >= 0.90f * v1) {
+								if (n_tied < 8) tied_idx[n_tied++] = ci;
+								else n_tied++;
+							} else if (cand_sc[ci] > v_outside) {
+								v_outside = cand_sc[ci];
+							}
+						}
+						float grp_margin = v1 - v_outside;
+						float grp_ratio = (v1 > 1e-6f) ? (v_outside / v1) : 1.0f;
+						if (n_tied >= 2 && n_tied <= 6 && grp_margin >= opt->verify_min_dv && grp_ratio <= opt->verify_max_ratio) {
+							char gbuf[512]; gbuf[0] = 0;
+							size_t gpos = 0;
+							for (int ti = 0; ti < n_tied; ++ti) {
+								const char *nm = ri->seq[reg->creg[tied_idx[ti]].rid].name;
+								const char *p1 = strchr(nm, '|');
+								const char *gid = p1 ? (p1 + 1) : nm;
+								const char *p2 = p1 ? strchr(gid, '|') : NULL;
+								size_t gl = p2 ? (size_t)(p2 - gid) : strlen(gid);
+								if (gpos + gl + 2 < sizeof(gbuf)) {
+									if (gpos > 0) gbuf[gpos++] = ',';
+									memcpy(gbuf + gpos, gid, gl); gpos += gl; gbuf[gpos] = 0;
+								}
+							}
+							if (reg->tied_genes) free(reg->tied_genes);
+							reg->tied_genes = strdup(gbuf);
+							reg->tied_v1 = v1;
+							if (best_i != 0) reg->creg[0] = reg->creg[best_i];
+							reg->creg[0].alignment_score = v1;
+							reg->creg[0].subsc = (int)v_outside;
+							reg->tied_creg = reg->creg[0];
+							reg->tied_creg.mapq = 0;
+							reg->has_tied_creg = 1;
+							if ((opt->flag & RI_M_RNA_GROUP_ADAPT) && !(opt->flag & RI_M_NO_ADAPTIVE) &&
+							    reg->n_chunks_proc >= 2 && v1 >= opt->verify_min_v + 15.0f) {
+								reg->creg[0].mapq = 0;
+								reg->n_cregs = 1;
+								reg->grp_accepted = 1;
+								reg->accept_path = 6;
+							}
+						} else if (reg->tied_genes) {
+							free(reg->tied_genes); reg->tied_genes = NULL; reg->has_tied_creg = 0;
+						}
+					}
+					/* Dense per-base DTW rescue (dtw.c DTW_semiglobal) with pool-calibrated z-score & SW agreement */
+					if (!is_er_border && opt->rna_dtw_top_k > 0 && (ri->flag & RI_I_STORE_SIG) && ri->F && reg->events && !reg->grp_accepted &&
+					    (!(opt->flag & RI_M_NO_ADAPTIVE) || opt->rna_dtw_full_mode > 0)) {
+						int is_adap = !(opt->flag & RI_M_NO_ADAPTIVE);
+						int n_qev = (int)(reg->offset + n_events);
+						int min_ov = (opt->rna_dtw_min_ov > 40) ? opt->rna_dtw_min_ov : 120;
+						int min_qev_run = is_adap ? (min_ov < 160 ? 160 : min_ov) : min_ov;
+						if (n_qev >= min_qev_run) {
+							int dtw_k = is_adap ? (opt->rna_dtw_top_k > 16 ? 16 : opt->rna_dtw_top_k) : opt->rna_dtw_top_k;
+							if (dtw_k > n_cand) dtw_k = n_cand;
+							if (dtw_k > 32) dtw_k = 32;
+							/* Build shortlist: top half by extrema SW score + top half by raw chain rank */
+							int cidx[32]; int nc_dtw = 0; uint8_t used_ci[128]; memset(used_ci, 0, sizeof(used_ci));
+							int half_k = (dtw_k + 1) / 2;
+							for (int pick = 0; pick < half_k && nc_dtw < dtw_k; ++pick) {
+								int b_ci = -1; float b_v = -1e9f;
+								for (int ci = 0; ci < n_cand; ++ci) {
+									if (!used_ci[ci] && cand_sc[ci] > b_v) { b_v = cand_sc[ci]; b_ci = ci; }
+								}
+								if (b_ci < 0) break;
+								used_ci[b_ci] = 1; cidx[nc_dtw++] = b_ci;
+							}
+							for (int ci = 0; ci < n_cand && nc_dtw < dtw_k; ++ci) {
+								if (!used_ci[ci]) { used_ci[ci] = 1; cidx[nc_dtw++] = ci; }
+							}
+							int max_l = (opt->rna_dtw_max_len > 80) ? opt->rna_dtw_max_len : 550;
+							if (max_l > 950) max_l = 950;
+							int band = opt->rna_dtw_band;
+							float wpen = opt->rna_dtw_warp_pen;
+							float qn_buf[1024], rn_buf[2048];
+							float d1 = -1e9f, d2 = -1e9f; int d_best = -1, best_lq = 0;
+							float dtw_pool[32]; int n_dtw_eval = 0;
+							for (int di = 0; di < nc_dtw; ++di) {
+								int ci = cidx[di];
+								int n_r = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].n_rec : 1;
+								float best_sim_g = -1e9f; int best_lq_g = 0;
+								for (int rk = 0; rk < n_r; ++rk) {
+									uint32_t rid = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].rid[rk] : (uint32_t)reg->creg[ci].rid;
+									int32_t c_as = (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].as[rk]  : reg->creg[ci].as;
+									int32_t c_cnt= (has_gene_recs && (opt->flag & RI_M_RNA_MERGE_CHAINS)) ? gene_recs[ci].cnt[rk] : reg->creg[ci].cnt;
+									if (rid >= ri->n_seq || !ri->F[rid] || (int)ri->f_l_sig[rid] < min_ov || c_cnt <= 0 || !seed_hits) continue;
+									int flen = (int)ri->f_l_sig[rid];
+									int ak_list[2]; int n_win = 1;
+									ak_list[0] = c_as + c_cnt / 2;
+									if (n_qev >= 900 && flen >= 900 && c_cnt >= 4) {
+										int q_first = (int)seed_hits[c_as].y;
+										int q_last  = (int)seed_hits[c_as + c_cnt - 1].y;
+										if (q_last - q_first >= 450) {
+											n_win = 2;
+											ak_list[0] = c_as + c_cnt / 4;
+											ak_list[1] = c_as + (3 * c_cnt) / 4;
+										}
+									}
+									float sim_sum = 0.0f; int lq_sum = 0; int win_ok = 0;
+									int win_max = (n_win == 2) ? ((max_l * 4) / 5) : max_l;
+									for (int wi = 0; wi < n_win; ++wi) {
+										int32_t aq = (int32_t)seed_hits[ak_list[wi]].y;
+										int32_t ar = (int32_t)seed_hits[ak_list[wi]].x;
+										int q_lo = (aq > ar) ? (aq - ar) : 0;
+										int q_hi = aq + (flen - ar);
+										if (q_hi > n_qev) q_hi = n_qev;
+										int ov = q_hi - q_lo;
+										if (ov < min_ov) continue;
+										int Lq = (ov < win_max) ? ov : win_max;
+										int qs = aq - Lq / 2;
+										if (qs < q_lo) qs = q_lo;
+										if (qs + Lq > q_hi) qs = q_hi - Lq;
+										int pad = (band > 0) ? (band + 15) : (Lq / 5);
+										if (pad < 30) pad = 30; if (pad > 160) pad = 160;
+										int rs = ar - (aq - qs) - pad;
+										int re = ar + (qs + Lq - aq) + pad;
+										if (rs < 0) rs = 0;
+										if (re > flen) re = flen;
+										int Lr = re - rs;
+										if (Lr < Lq || Lr > 2000) continue;
+										rna_znorm_buf(reg->events + qs, Lq, qn_buf);
+										rna_znorm_buf(ri->F[rid] + rs, Lr, rn_buf);
+										float cost;
+										if (band > 0) {
+											int diag_off = (ar - rs) - (aq - qs);
+											cost = DTW_semiglobal_banded(qn_buf, (uint32_t)Lq, rn_buf, (uint32_t)Lr, diag_off, band, wpen);
+										} else {
+											cost = DTW_semiglobal(qn_buf, (uint32_t)Lq, rn_buf, (uint32_t)Lr, false);
+										}
+										if (cost < 1e9f) {
+											sim_sum += (1.0f - cost / (float)Lq) * (float)Lq;
+											lq_sum += Lq;
+											win_ok++;
+										}
+									}
+									if (win_ok > 0 && lq_sum > 0) {
+										float sim = sim_sum / (float)lq_sum;
+										if (sim > best_sim_g) { best_sim_g = sim; best_lq_g = lq_sum; }
+									}
+								}
+								if (best_sim_g > -1e8f && n_dtw_eval < 32) dtw_pool[n_dtw_eval++] = best_sim_g;
+								if (best_sim_g > d1) { d2 = d1; d1 = best_sim_g; d_best = ci; best_lq = best_lq_g; }
+								else if (best_sim_g > d2) { d2 = best_sim_g; }
+							}
+							float dsim = (d2 > -1e8f) ? (d1 - d2) : d1;
+							float len_fac = (best_lq < 400) ? sqrtf((float)best_lq / 400.0f) : 1.0f;
+							float dsim_eff = dsim * len_fac;
+							/* Pool-calibrated robust z-score of d1 vs background candidates (excluding top 1 or top 2) */
+							float dtw_z = 0.0f;
+							if (n_dtw_eval >= 3) {
+								float bg[32]; int nbg = 0;
+								for (int k = 0; k < n_dtw_eval; ++k) bg[nbg++] = dtw_pool[k];
+								for (int a = 1; a < nbg; ++a) {
+									float v = bg[a]; int b2 = a - 1;
+									while (b2 >= 0 && bg[b2] > v) { bg[b2 + 1] = bg[b2]; --b2; }
+									bg[b2 + 1] = v;
+								}
+								int drop_top = (nbg >= 6) ? 2 : 1;
+								int nb = nbg - drop_top;
+								float bg_med = (nb & 1) ? bg[nb / 2] : 0.5f * (bg[nb / 2 - 1] + bg[nb / 2]);
+								float dev[32];
+								for (int k = 0; k < nb; ++k) dev[k] = fabsf(bg[k] - bg_med);
+								for (int a = 1; a < nb; ++a) {
+									float v = dev[a]; int b2 = a - 1;
+									while (b2 >= 0 && dev[b2] > v) { dev[b2 + 1] = dev[b2]; --b2; }
+									dev[b2 + 1] = v;
+								}
+								float mad = (nb & 1) ? dev[nb / 2] : 0.5f * (dev[nb / 2 - 1] + dev[nb / 2]);
+								float scale = 1.4826f * mad;
+								if (scale < 0.025f) scale = 0.025f;
+								dtw_z = (d1 - bg_med) / scale;
+							} else if (d2 > -1e8f) {
+								dtw_z = (d1 - d2) / 0.025f;
+							}
+							float dtw_z_eff = dtw_z * len_fac;
+							if ((opt->flag & RI_M_RNA_DUMP_CHAINS) && qname && d_best >= 0) {
+								flockfile(stderr);
+								fprintf(stderr, "RNADTW\t%s\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%.2f\t%.2f\t%d\t%s\n", qname, best_lq, d1, d2, dsim, dsim_eff, dtw_z, dtw_z_eff, n_dtw_eval, ri->seq[reg->creg[d_best].rid].name);
+								funlockfile(stderr);
+							}
+							int allow_solo  = (is_adap && opt->rna_dtw_rt_solo > 0) || (!is_adap && opt->rna_dtw_full_mode >= 2);
+							float eff_solo  = is_adap ? (opt->rna_dtw_min_dsim + 0.010f) : opt->rna_dtw_min_dsim;
+							float eff_agree = (opt->rna_dtw_agree_dsim > 0.0f) ? (is_adap ? (opt->rna_dtw_agree_dsim + 0.010f) : opt->rna_dtw_agree_dsim) : 9.9f;
+							int pass_z_solo  = (opt->rna_dtw_min_z <= 0.0f)   || (dtw_z_eff >= opt->rna_dtw_min_z);
+							int pass_z_agree = (opt->rna_dtw_agree_z <= 0.0f) || (dtw_z_eff >= opt->rna_dtw_agree_z);
+							int pass_solo  = allow_solo && (d1 >= opt->rna_dtw_min_sim && d2 > 0.30f && dsim_eff >= eff_solo && pass_z_solo);
+							int pass_agree = (d_best == best_i && v1 >= 12.0f && d1 >= opt->rna_dtw_min_sim && d2 > 0.30f && dsim_eff >= eff_agree && pass_z_agree);
+							if (d_best >= 0 && best_lq >= min_ov && (pass_solo || pass_agree)) {
+								if (d_best != 0) reg->creg[0] = reg->creg[d_best];
+								reg->creg[0].alignment_score = d1 * 100.0f;
+								/* Calibrated MAPQ monotonic in pool z-score (fixes inverted top-2 margin MAPQ) */
+								int mq = (int)(4.0f + 3.5f * (dtw_z_eff - 1.5f) + (pass_agree ? 6.0f : 0.0f));
+								if (mq < 5) mq = 5;
+								if (mq > 45) mq = 45;
+								reg->creg[0].mapq = mq;
+								reg->creg[0].parent = reg->creg[0].id;
+								reg->creg[0].subsc = (int)(d2 * 100.0f);
+								reg->n_cregs = 1;
+								dp_accepted = 1;
+								dp_rejected = 0;
+								reg->verified_or_highmq = 1;
+								reg->accept_path = pass_agree ? 4 : 5;
+								if (reg->tied_genes) { free(reg->tied_genes); reg->tied_genes = NULL; reg->has_tied_creg = 0; }
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if (!(opt->flag & RI_M_ALL_CHAINS) && !dp_accepted && !reg->grp_accepted)
 		mm_select_sub(b->km, opt->pri_ratio, opt->best_n, 1, opt->max_target_gap_length * 0.8, &(reg->n_cregs), reg->creg);
 
 	if(opt->flag&RI_M_DTW_EVALUATE_CHAINS){
@@ -836,7 +1546,12 @@ void ri_map_frag(const ri_idx_t *ri,
 		reg->last_uniq_ratio = (sum_sc_u + rep_len > 0) ? ((float)sum_sc_u / (float)(sum_sc_u + rep_len)) : 0.0f;
 	}
 	//Set MAPQ TODO: integrate alignment score within mapq
-	mm_set_mapq(b->km, reg->n_cregs, reg->creg, opt->min_chaining_score, rep_len, (opt->flag&RI_M_DTW_EVALUATE_CHAINS)?1:0);
+	if (!dp_accepted) {
+		mm_set_mapq(b->km, reg->n_cregs, reg->creg, opt->min_chaining_score, rep_len, (opt->flag&RI_M_DTW_EVALUATE_CHAINS)?1:0);
+		if (dp_rejected) {
+			for (int di = 0; di < reg->n_cregs; ++di) reg->creg[di].mapq = 0;
+		}
+	}
 
 	/* --debug-read: print per-chunk event/seed/chain diagnostics */
 	if (opt->debug_read && qname && strcmp(qname, opt->debug_read) == 0) {
@@ -888,12 +1603,29 @@ int ri_map_one_chunk(const ri_idx_t *ri, const ri_mapopt_t *opt,
 	if(reg->creg){free(reg->creg); reg->creg = NULL; reg->n_cregs = 0;}
 
 	uint32_t cur_chunk = ++reg->n_chunks_proc;
+	reg->proc_samples += (uint64_t)chunk_len;
 	ri_map_frag(ri, (const uint32_t)chunk_len, chunk_sig, reg, b, opt, qname,
 	            mean_sum, std_dev_sum, n_events_sum, cur_chunk - 1);
+	if (reg->early_abort) return 1;
 
 	int n_chains = (opt->flag&RI_M_ALL_CHAINS || reg->n_cregs < 1)?reg->n_cregs:1;
+	float cur_er = (reg->offset > 0) ? ((float)reg->proc_samples / (float)reg->offset) : 0.0f;
+	int pass_er = !(ri->flag & RI_I_RNA) || (
+	              ((opt->rna_min_spb <= 0.0f) || (reg->offset > 0 && cur_er >= opt->rna_min_spb)) &&
+	              ((opt->rna_spb_max <= 0.0f) || (reg->offset > 0 && cur_er <= opt->rna_spb_max)));
+	int strict_ok = 1;
+	if ((opt->flag & RI_M_VERIFY_EXT_DP) && (ri->flag & RI_I_STORE_EXT) && (opt->flag & RI_M_RNA_STRICT_VERIFY) && !(opt->flag & RI_M_ALL_CHAINS))
+		strict_ok = reg->verified_or_highmq;
 
-	if (reg->n_cregs == 1 && ((reg->creg[0].mapq >= opt->min_mapq) || (opt->flag&RI_M_DTW_EVALUATE_CHAINS && reg->creg[0].alignment_score >= opt->dtw_min_score))) {
+	if (pass_er && reg->grp_accepted && reg->tied_genes && reg->n_cregs > 0) {
+		if (reg->has_tied_creg) reg->creg[0] = reg->tied_creg;
+		reg->creg[0].mapq = 0;
+		reg->n_maps++;
+		reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
+		reg->maps[reg->n_maps-1].c_id = 0;
+		return 1;
+	}
+	if (pass_er && strict_ok && reg->n_cregs == 1 && ((reg->creg[0].mapq >= opt->min_mapq) || (opt->flag&RI_M_DTW_EVALUATE_CHAINS && reg->creg[0].alignment_score >= opt->dtw_min_score))) {
 		reg->n_maps++;
 		reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
 		reg->maps[reg->n_maps-1].c_id = 0;
@@ -969,7 +1701,7 @@ int ri_map_one_chunk(const ri_idx_t *ri, const ri_mapopt_t *opt,
 
 		int mq_floor = (cur_chunk == 1) ? opt->mapq_floor_c1 : ((cur_chunk == 2) ? opt->mapq_floor_c2 : opt->mapq_floor_c3);
 		// Compare the weighted sum against a threshold to make the decision
-		if ((weighted_sum >= opt->w_threshold && reg->creg[ic].mapq >= mq_floor) || (opt->flag&RI_M_ALL_CHAINS && reg->creg[ic].score >= opt->min_chaining_score2)) {
+		if (pass_er && strict_ok && (!(opt->flag & RI_M_VERIFY_EXT_DP) || reg->creg[ic].mapq > 0) && ((weighted_sum >= opt->w_threshold && reg->creg[ic].mapq >= mq_floor) || (opt->flag&RI_M_ALL_CHAINS && reg->creg[ic].score >= opt->min_chaining_score2))) {
 			reg->n_maps++;
 			reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
 			reg->maps[reg->n_maps-1].c_id = ic;
@@ -1029,11 +1761,28 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 		}
 	}
 
-	int pass_end_mq = (opt->mapq_floor_end >= 0) ? (reg->creg && reg->creg[0].mapq >= opt->mapq_floor_end) : (reg->creg && reg->creg[0].mapq > opt->min_mapq);
-	if(reg->n_maps == 0 && pass_end_mq){
+	float er_val = (reg->offset > 0) ? ((float)reg->proc_samples / (float)reg->offset) : 0.0f;
+	reg->er_fin = er_val;
+	int pass_er_fin = !(ri->flag & RI_I_RNA) || (
+	                  ((opt->rna_min_spb <= 0.0f) || (er_val >= opt->rna_min_spb)) &&
+	                  ((opt->rna_spb_max <= 0.0f) || (er_val <= opt->rna_spb_max)));
+	reg->passed_er_fin = (uint8_t)(pass_er_fin ? 1 : 0);
+	if (!pass_er_fin) { reg->n_maps = 0; }
+	int strict_ok = 1;
+	if ((opt->flag & RI_M_VERIFY_EXT_DP) && (ri->flag & RI_I_STORE_EXT) && (opt->flag & RI_M_RNA_STRICT_VERIFY) && !(opt->flag & RI_M_ALL_CHAINS))
+		strict_ok = reg->verified_or_highmq;
+	int pass_end_mq = strict_ok && ((opt->mapq_floor_end >= 0) ? (reg->creg && reg->creg[0].mapq >= opt->mapq_floor_end) : (reg->creg && reg->creg[0].mapq > opt->min_mapq));
+	if(pass_er_fin && reg->n_maps == 0 && pass_end_mq){
 		reg->n_maps++;
 		reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
 		reg->maps[reg->n_maps-1].c_id = 0;
+	} else if ((opt->flag & RI_M_RNA_GROUP_CALLS) && pass_er_fin && reg->n_maps == 0 && reg->tied_genes && reg->creg && reg->n_cregs > 0) {
+		if (reg->has_tied_creg) reg->creg[0] = reg->tied_creg;
+		reg->creg[0].mapq = 0;
+		reg->n_maps++;
+		reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
+		reg->maps[reg->n_maps-1].c_id = 0;
+		reg->accept_path = 6;
 	}
 
 	/* Re-align mapped chains with traceback when CIGAR output is requested */
@@ -1074,6 +1823,11 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 		if (opt->norm_mode > 0) {
 			sprintf(buffer, "\trr:i:%u\tsc:i:%u", reg->n_norm_resets, reg->n_stall_chunks); strcat(tags, buffer);
 		}
+		if (ri->flag & RI_I_RNA) {
+			unsigned long long causal_ps = (unsigned long long)(reg->polya_samples + reg->proc_samples);
+			if ((opt->flag & RI_M_RNA_CAUSAL_POLYA) && (unsigned long long)reg->polya_scan_samples > causal_ps) causal_ps = (unsigned long long)reg->polya_scan_samples;
+			sprintf(buffer, "\ter:f:%.2f\tpa:i:%u\tpf:i:%u\tps:i:%llu", er_val, reg->polya_samples, (unsigned)reg->polya_found, causal_ps); strcat(tags, buffer);
+		}
 
 		reg->read_id = read_id;
 		reg->read_name = read_name;
@@ -1106,6 +1860,24 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 			if (opt->norm_mode > 0) {
 				sprintf(buffer, "\trr:i:%u\tsc:i:%u", reg->n_norm_resets, reg->n_stall_chunks); strcat(tags, buffer);
 			}
+			if (ri->flag & RI_I_RNA) {
+				unsigned long long causal_ps = (unsigned long long)(reg->polya_samples + reg->proc_samples);
+				if ((opt->flag & RI_M_RNA_CAUSAL_POLYA) && (unsigned long long)reg->polya_scan_samples > causal_ps) causal_ps = (unsigned long long)reg->polya_scan_samples;
+				sprintf(buffer, "\ter:f:%.2f\tpa:i:%u\tpf:i:%u\tps:i:%llu", er_val, reg->polya_samples, (unsigned)reg->polya_found, causal_ps); strcat(tags, buffer);
+				if ((opt->flag & RI_M_VERIFY_EXT_DP) && chains[c_id].alignment_score > 0.0f) {
+					sprintf(buffer, "\tdp:f:%.1f", chains[c_id].alignment_score); strcat(tags, buffer);
+				}
+				{
+					static const char *rp_names[7] = {"none", "ch", "sw", "sv", "dtw_a", "dtw_s", "grp"};
+					const char *rpn = (reg->accept_path < 7) ? rp_names[reg->accept_path] : "none";
+					sprintf(buffer, "\trp:Z:%s", rpn); strcat(tags, buffer);
+				}
+				if (reg->tied_genes && chains[c_id].mapq == 0) {
+					size_t cl = strlen(tags), gl = strlen(reg->tied_genes);
+					tags = (char*)realloc(tags, cl + gl + 16);
+					strcat(tags, "\ttg:Z:"); strcat(tags, reg->tied_genes);
+				}
+			}
 
 			/* Append DTW alignment tags when CIGAR output is enabled */
 			if (cigar_results && cigar_results[m].alignment) {
@@ -1128,7 +1900,8 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 			if (q_e_out > q_len_out) q_e_out = q_len_out;
 			if (q_e_out < q_s_out) q_e_out = q_s_out;
 			uint32_t t_len_out = (ri->flag&RI_I_SIG_TARGET)?ri->sig[chains[c_id].rid].l_sig:ri->seq[chains[c_id].rid].len;
-			uint32_t t_s_out = chains[c_id].rev
+			int t_is_rev_coord = (chains[c_id].rev != 0) || ((ri->flag & RI_I_RNA) && !(ri->flag & RI_I_SIG_TARGET));
+			uint32_t t_s_out = t_is_rev_coord
 				? ((t_len_out >= (uint32_t)chains[c_id].re) ? (t_len_out - (uint32_t)chains[c_id].re) : 0)
 				: (uint32_t)chains[c_id].rs;
 			if (t_s_out > t_len_out) t_s_out = t_len_out;
@@ -1166,8 +1939,10 @@ void ri_map_cleanup(ri_reg1_t *reg, ri_tbuf_t *b)
 	if(reg->creg){free(reg->creg); reg->creg = NULL; reg->n_cregs = 0;}
 	if(reg->events){ri_kfree(b->km, reg->events); reg->events = NULL; reg->offset = 0;}
 	if(reg->tail_sig){free(reg->tail_sig); reg->tail_sig = NULL; reg->tail_len = 0; reg->tail_cap = 0;}
+	if(reg->q_ext){free(reg->q_ext); reg->q_ext = NULL; reg->n_q_ext = 0; reg->m_q_ext = 0;}
+	if (reg->tied_genes) { free(reg->tied_genes); reg->tied_genes = NULL; reg->has_tied_creg = 0; }
 	reg->n_chunks_proc = 0; reg->n_norm_resets = 0; reg->n_stall_chunks = 0; reg->last_uniq_ratio = 0.0f;
-	reg->cum_samples = 0; reg->cum_extrema = 0;
+	reg->cum_samples = 0; reg->cum_extrema = 0; reg->proc_samples = 0;
 
 	if (b->km) {
 		ri_km_stat_t kmst;
@@ -1185,21 +1960,32 @@ static void map_worker_for(void *_data,
 	/* When indexed batch loading is active, step 0 has built per-batch khashes
 	 * and stashed a shallow-copy opt with ext_peaks/events overridden onto s->batch_opt.
 	 * Otherwise we use the pipeline-shared opt (legacy full-load or no ext data). */
-	const ri_mapopt_t *opt = (s->batch_ext_peaks || s->batch_ext_events) ? &s->batch_opt : s->p->opt;
+	long idx_i = i + (long)s->worker_off;
+	const ri_mapopt_t *opt = (s->use_batch_opt || s->batch_ext_peaks || s->batch_ext_events) ? &s->batch_opt : s->p->opt;
 	ri_tbuf_t* b = s->buf[tid];
-	ri_reg1_t* reg0 = s->reg[i];
-	reg0->prev_anchors = NULL, reg0->creg = NULL, reg0->events = NULL; reg0->tail_sig = NULL; reg0->tail_len = 0; reg0->cum_samples = 0; reg0->cum_extrema = 0;
-	reg0->offset = 0, reg0->n_prev_anchors = 0, reg0->n_cregs = 0; reg0->n_norm_resets = 0; reg0->n_stall_chunks = 0;
-	ri_sig_t* sig = s->sig[i];
+	ri_reg1_t* reg0 = s->reg[idx_i];
+	reg0->prev_anchors = NULL, reg0->creg = NULL, reg0->events = NULL; reg0->tail_sig = NULL; reg0->tail_len = 0; reg0->q_ext = NULL; reg0->n_q_ext = 0; reg0->m_q_ext = 0; reg0->cum_samples = 0; reg0->cum_extrema = 0;
+	reg0->offset = 0, reg0->n_prev_anchors = 0, reg0->n_cregs = 0; reg0->n_norm_resets = 0; reg0->n_stall_chunks = 0; reg0->proc_samples = 0;
+	reg0->early_abort = 0; reg0->verified_or_highmq = 0; reg0->grp_accepted = 0; reg0->polya_found = 0; reg0->passed_er_fin = 0; reg0->accept_path = 0; reg0->rev_ctrl_tested = 0; reg0->rev_ctrl_called = 0;
+	reg0->polya_samples = 0; reg0->polya_scan_samples = 0; reg0->tied_genes = NULL; reg0->tied_v1 = 0.0f; reg0->has_tied_creg = 0; reg0->er_fin = 0.0f;
+	ri_sig_t* sig = s->sig[idx_i];
 #ifndef NPOD5RH
-	int fused_pod5 = (s->pod5_is_pend && s->pod5_is_pend[i]) ? 1 : 0;
+	int fused_pod5 = (s->pod5_is_pend && s->pod5_is_pend[idx_i]) ? 1 : 0;
 	if (fused_pod5) {
-		ri_pod5_decode_buf(&s->pod5_pend[i], sig, s->no_sig_filter, s->max_sig_len,
+		ri_pod5_decode_buf(&s->pod5_pend[idx_i], sig, s->no_sig_filter, s->max_sig_len,
 		                   &b->pod5_i16, &b->pod5_i16_cap, &b->pod5_f32, &b->pod5_f32_cap);
 	}
 #endif
 
+	const float *base_sig = sig->sig;
 	uint32_t qlen = sig->l_sig;
+	if ((opt->flag & RI_M_RNA_CAUSAL_POLYA) && !opt->ext_events && !opt->ext_peaks) {
+		uint32_t trim = ri_detect_rna_polya_causal(base_sig, qlen, 10000u, &reg0->polya_scan_samples, &reg0->polya_found);
+		if (reg0->polya_found && trim > 0 && trim < qlen) { base_sig += trim; qlen -= trim; reg0->polya_samples = trim; }
+	} else if ((opt->flag & RI_M_RNA_POLYA_TRIM) && !opt->ext_events && !opt->ext_peaks) {
+		uint32_t trim = ri_detect_rna_polya_end(base_sig, qlen);
+		if (trim > 0 && trim < qlen) { base_sig += trim; qlen -= trim; reg0->polya_samples = trim; reg0->polya_found = 1; }
+	}
 
 	/* When external peaks or events are provided for this read, force
 	 * processing the entire signal in a single chunk so that external
@@ -1221,6 +2007,10 @@ static void map_worker_for(void *_data,
 		}
 	}
 
+	if ((s->p->ri->flag & RI_I_RNA) && (opt->flag & RI_M_NO_ADAPTIVE) &&
+	    opt->rna_max_full_samples > 0 && qlen > opt->rna_max_full_samples && !has_ext_data) {
+		qlen = opt->rna_max_full_samples;
+	}
 	uint32_t l_chunk = has_ext_data ? qlen :
 		((opt->chunk_size > qlen || (opt->flag&RI_M_NO_ADAPTIVE)) ? qlen : opt->chunk_size);
 	uint32_t max_chunk = has_ext_data ? 1u :
@@ -1241,7 +2031,7 @@ static void map_worker_for(void *_data,
 		reg0->ext_s_qs = s_qs; reg0->ext_s_qe = s_qe;
 
 		if (ri_map_one_chunk(s->p->ri, opt,
-		                     reg0->ext_chunked ? (const float*)sig->sig : (const float*)&(sig->sig[s_qs]),
+		                     reg0->ext_chunked ? (const float*)base_sig : (const float*)&(base_sig[s_qs]),
 		                     reg0->ext_chunked ? 0u : (uint32_t)(s_qe - s_qs),
 		                     reg0, b, &mean_sum, &std_dev_sum, &n_events_sum,
 		                     sig->name)) {
@@ -1260,6 +2050,53 @@ static void map_worker_for(void *_data,
 	                c_count, l_chunk, mapping_time);
 
 	ri_map_cleanup(reg0, b);
+
+	/* Non-competing time-reversed signal control (5% subsample when stride=20):
+	 * maps reversed post-trim signal body against the same decoy-free index without
+	 * competing with any real gene or altering any PAF output. */
+	int run_rev_ctrl = 0;
+	if ((s->p->ri->flag & RI_I_RNA) && opt->rna_qc_rev_stride != 0 && !has_ext_data && !reg0->ext_chunked && qlen >= 400u) {
+		if (opt->rna_qc_rev_stride < 0) {
+			uint32_t st = (sig->rid < 20000u) ? 10u : 200u;
+			run_rev_ctrl = ((sig->rid % st) == 0u);
+		} else {
+			run_rev_ctrl = ((sig->rid % (uint32_t)opt->rna_qc_rev_stride) == 0u);
+		}
+	}
+	if (run_rev_ctrl) {
+		float *rev_sig = (float*)malloc((size_t)qlen * sizeof(float));
+		if (rev_sig) {
+			for (uint32_t rj = 0; rj < qlen; ++rj) rev_sig[rj] = base_sig[qlen - 1u - rj];
+			ri_reg1_t rreg;
+			memset(&rreg, 0, sizeof(ri_reg1_t));
+			double rm_sum = 0.0, rs_sum = 0.0;
+			uint32_t rn_ev = 0, rcc = 0, rqs = 0, rqe = l_chunk;
+			for (rqs = rcc = 0; rqs < qlen && rcc < max_chunk; rqs += l_chunk, ++rcc) {
+				rqe = rqs + l_chunk;
+				if (rqe > qlen) rqe = qlen;
+				if (ri_map_one_chunk(s->p->ri, opt, (const float*)&rev_sig[rqs],
+				                     (uint32_t)(rqe - rqs), &rreg, b,
+				                     &rm_sum, &rs_sum, &rn_ev, NULL)) {
+					break;
+				}
+			}
+			if (rcc > 0 && (rqs >= qlen || rcc == max_chunk)) --rcc;
+			ri_map_finalize(s->p->ri, opt, &rreg, b, sig->rid, NULL, qlen, rcc, l_chunk, 0.0);
+			reg0->rev_ctrl_tested = 1;
+			if (rreg.n_maps > 0 && rreg.maps && rreg.maps[0].mapped && rreg.maps[0].mapq > 0)
+				reg0->rev_ctrl_called = 1;
+			if (rreg.maps) {
+				uint32_t rm_n = (rreg.n_maps > 0) ? rreg.n_maps : 1u;
+				for (uint32_t rm = 0; rm < rm_n; ++rm)
+					if (rreg.maps[rm].tags) free(rreg.maps[rm].tags);
+				free(rreg.maps);
+				rreg.maps = NULL;
+			}
+			ri_map_cleanup(&rreg, b);
+			free(rev_sig);
+		}
+	}
+
 #ifndef NPOD5RH
 	if (fused_pod5) sig->sig = NULL;
 #endif
@@ -1627,7 +2464,80 @@ static void *map_worker_pipeline(void *shared,
 			s->su_cut = 0;
 			return in;
 		}
-		kt_for(p->n_threads, map_worker_for, in, s->n_sig);
+		if (p->opt->rna_er_adapt && (p->ri->flag & RI_I_RNA) && p->opt->rna_min_spb > 0.0f) {
+			if (!s->batch_ext_peaks && !s->batch_ext_events) s->batch_opt = *p->opt;
+			s->use_batch_opt = 1;
+			if (!p->rna_er_cal_done) {
+				uint32_t wu = (p->opt->rna_er_warmup > 0u) ? p->opt->rna_er_warmup : 2000u;
+				uint32_t rem = (p->rna_cal_seen < wu) ? (wu - p->rna_cal_seen) : 0u;
+				int n_warm = ((int)rem < s->n_sig) ? (int)rem : s->n_sig;
+				float flr = (p->opt->rna_er_floor > 0.0f) ? p->opt->rna_er_floor : 18.0f;
+				float brd_def = (p->opt->rna_border_spb > 0.0f) ? p->opt->rna_border_spb : 30.0f;
+				s->batch_opt.rna_min_spb = flr;
+				s->batch_opt.rna_border_spb = brd_def;
+				s->worker_off = 0;
+				if (n_warm > 0) kt_for(p->n_threads, map_worker_for, in, n_warm);
+				for (int wi = 0; wi < n_warm; ++wi) {
+					ri_reg1_t *rg = s->reg[wi];
+					if (rg && rg->n_maps > 0 && rg->maps && rg->maps[0].mapped &&
+					    (rg->maps[0].mapq >= 30 || (rg->maps[0].tags && strstr(rg->maps[0].tags, "\ttg:Z:") != NULL)) && rg->er_fin >= flr &&
+					    (p->opt->rna_spb_max <= 0.0f || rg->er_fin <= p->opt->rna_spb_max)) {
+						if (p->rna_cal_n >= p->rna_cal_cap) {
+							p->rna_cal_cap = (p->rna_cal_cap == 0u) ? 2048u : (p->rna_cal_cap * 2u);
+							p->rna_cal_ers = (float*)realloc(p->rna_cal_ers, (size_t)p->rna_cal_cap * sizeof(float));
+						}
+						p->rna_cal_ers[p->rna_cal_n++] = rg->er_fin;
+					}
+				}
+				p->rna_cal_seen += (uint32_t)n_warm;
+				if (p->rna_cal_seen >= wu) {
+					if (p->rna_cal_n >= 100u) {
+						for (uint32_t g = p->rna_cal_n / 2u; g > 0u; g /= 2u) {
+							for (uint32_t ii = g; ii < p->rna_cal_n; ++ii) {
+								float tmp = p->rna_cal_ers[ii];
+								uint32_t jj = ii;
+								while (jj >= g && p->rna_cal_ers[jj - g] > tmp) {
+									p->rna_cal_ers[jj] = p->rna_cal_ers[jj - g];
+									jj -= g;
+								}
+								p->rna_cal_ers[jj] = tmp;
+							}
+						}
+						float med = p->rna_cal_ers[p->rna_cal_n / 2u];
+						float frac = (p->opt->rna_er_frac > 0.0f && p->opt->rna_er_frac < 1.0f) ? p->opt->rna_er_frac : 0.72f;
+						float g_new = frac * med;
+						if (g_new < flr) g_new = flr;
+						if (g_new > 30.0f) g_new = 30.0f;
+						float b_ratio = (p->opt->rna_border_spb > p->opt->rna_min_spb) ? (p->opt->rna_border_spb / p->opt->rna_min_spb) : (30.0f / 27.0f);
+						p->rna_eff_er_min = g_new;
+						p->rna_eff_er_border = g_new * b_ratio;
+						fprintf(stderr, "[M::rna_er_cal] calibrated after %u reads (%u confident, med_er=%.2f): er_min=%.2f er_border=%.2f (adaptive)\n",
+						        p->rna_cal_seen, p->rna_cal_n, med, p->rna_eff_er_min, p->rna_eff_er_border);
+					} else {
+						p->rna_eff_er_min = p->opt->rna_min_spb;
+						p->rna_eff_er_border = brd_def;
+						fprintf(stderr, "[M::rna_er_cal] fallback after %u reads (%u confident < 100): er_min=%.2f er_border=%.2f (default)\n",
+						        p->rna_cal_seen, p->rna_cal_n, p->rna_eff_er_min, p->rna_eff_er_border);
+					}
+					p->rna_er_cal_done = 1;
+				}
+				if (n_warm < s->n_sig) {
+					s->batch_opt.rna_min_spb = p->rna_eff_er_min;
+					s->batch_opt.rna_border_spb = p->rna_eff_er_border;
+					s->worker_off = n_warm;
+					kt_for(p->n_threads, map_worker_for, in, s->n_sig - n_warm);
+					s->worker_off = 0;
+				}
+			} else {
+				s->batch_opt.rna_min_spb = p->rna_eff_er_min;
+				s->batch_opt.rna_border_spb = p->rna_eff_er_border;
+				s->worker_off = 0;
+				kt_for(p->n_threads, map_worker_for, in, s->n_sig);
+			}
+		} else {
+			s->worker_off = 0;
+			kt_for(p->n_threads, map_worker_for, in, s->n_sig);
+		}
 		#ifdef PROFILERH
 		ri_maptime_multithread += ri_realtime() - map_multit;
 		#endif
@@ -1640,6 +2550,9 @@ static void *map_worker_pipeline(void *shared,
 				                 reg0->maps && reg0->maps[0].mapped &&
 				                 reg0->maps[0].ref_id < ri->n_seq) ? 1 : 0;
 				uint32_t ref_id = is_mapped ? reg0->maps[0].ref_id : 0;
+				if (is_mapped && (ri->flag & RI_I_RNA)) {
+					if (strncmp(ri->seq[ref_id].name, "DECOY_", 6) == 0 || reg0->maps[0].mapq == 0) is_mapped = 0;
+				}
 				uint32_t nsamp  = s->sig[k] ? s->sig[k]->l_sig : 0;
 				if (ri_su_update(p->su, is_mapped, ref_id, nsamp)) {
 					s->su_cut = k + 1;
@@ -1661,6 +2574,17 @@ static void *map_worker_pipeline(void *shared,
 				ri_reg1_t* reg0 = s->reg[k];
 				if(reg0->read_name){
 					if(k < emit_n){
+						if (ri->flag & RI_I_RNA) {
+							p->rna_tot_reads++;
+							if (reg0->passed_er_fin) p->rna_gate_pass++;
+							if (reg0->rev_ctrl_tested) { p->rna_rev_tested++; if (reg0->rev_ctrl_called) p->rna_rev_called++; }
+							if (reg0->n_maps > 0 && reg0->maps[0].ref_id < ri->n_seq) {
+								const char *tn = ri->seq[reg0->maps[0].ref_id].name;
+								if (strncmp(tn, "DECOY_", 6) == 0) p->rna_decoy_calls++;
+								else if (reg0->maps[0].mapq == 0 && reg0->maps[0].tags && strstr(reg0->maps[0].tags, "\ttg:Z:")) p->rna_group_calls++;
+								else p->rna_target_calls++;
+							}
+						}
 						if(reg0->n_maps > 0){
 							for(uint32_t m = 0; m < reg0->n_maps; ++m){
 								if(reg0->maps[m].ref_id < ri->n_seq){
@@ -1853,15 +2777,16 @@ int ri_map_file_frag(const ri_idx_t *idx,
 	pl.opt = opt, pl.ri = idx;
 	pl.su_stopped = 0;
 	pl.su = NULL;
+	pl.rna_tot_reads = pl.rna_gate_pass = pl.rna_target_calls = pl.rna_group_calls = pl.rna_decoy_calls = 0;
 
 	if (opt->flag & RI_M_SEQUENCEUNTIL) {
 		char **seq_names = (char**)calloc(idx->n_seq > 0 ? idx->n_seq : 1, sizeof(char*));
 		for (uint32_t i = 0; i < idx->n_seq; ++i)
 			seq_names[i] = (idx->flag & RI_I_SIG_TARGET) ? idx->sig[i].name : idx->seq[i].name;
-		pl.su = ri_su_init(idx->n_seq, seq_names, opt->su_taxon_map,
-		                   opt->t_threshold, opt->su_min_abund, opt->su_alpha,
-		                   opt->su_drift_alpha, opt->tmin_reads, opt->ttest_freq,
-		                   opt->su_use_samples);
+		pl.su = ri_su_init_ex(idx->n_seq, seq_names, opt->su_taxon_map,
+		                      opt->t_threshold, opt->su_min_abund, opt->su_alpha,
+		                      opt->su_drift_alpha, opt->tmin_reads, opt->ttest_freq,
+		                      opt->su_use_samples, (idx->flag & RI_I_RNA) ? 1 : 0);
 		free(seq_names);
 		if (!pl.su) {
 			ri_sig_close(pl.fp);
@@ -1869,6 +2794,8 @@ int ri_map_file_frag(const ri_idx_t *idx,
 			rh_kv_destroy(fnames);
 			return -1;
 		}
+		ri_su_set_mode(pl.su, opt->su_mode, (double)opt->su_tv_tol);
+		ri_su_set_drift_margin(pl.su, (double)opt->su_drift_margin);
 	}
 
 	pl.tbuf = (ri_tbuf_t**)calloc(pl.max_threads, sizeof(ri_tbuf_t*));
@@ -1899,10 +2826,51 @@ int ri_map_file_frag(const ri_idx_t *idx,
 		pl.tbuf = NULL;
 	}
 
+	if (pl.rna_cal_ers) { free(pl.rna_cal_ers); pl.rna_cal_ers = NULL; }
 	if (pl.su) {
 		if (!pl.su->stopped) ri_su_print_summary(pl.su, stderr);
 		ri_su_destroy(pl.su);
 		pl.su = NULL;
+	}
+	if ((idx->flag & RI_I_RNA) && pl.rna_tot_reads > 0) {
+		uint64_t t_bp = 0, d_bp = 0;
+		for (uint32_t si = 0; si < idx->n_seq; ++si) {
+			if (idx->seq[si].name && strncmp(idx->seq[si].name, "DECOY_", 6) == 0) d_bp += idx->seq[si].len;
+			else t_bp += idx->seq[si].len;
+		}
+		double dec_ratio = (t_bp > 0) ? ((double)d_bp / (double)t_bp) : 0.0;
+		double pass_pct = 100.0 * (double)pl.rna_gate_pass / (double)pl.rna_tot_reads;
+		double cr_pass = (pl.rna_gate_pass > 0) ? (100.0 * (double)pl.rna_target_calls / (double)pl.rna_gate_pass) : 0.0;
+		double cr_pass_all = (pl.rna_gate_pass > 0) ? (100.0 * (double)(pl.rna_target_calls + pl.rna_group_calls) / (double)pl.rna_gate_pass) : 0.0;
+		double est_fdr = (dec_ratio > 0.0 && pl.rna_target_calls > 0) ? (100.0 * ((double)pl.rna_decoy_calls / dec_ratio) / (double)pl.rna_target_calls) : -1.0;
+		double rev_rate = (pl.rna_rev_tested > 0) ? (100.0 * (double)pl.rna_rev_called / (double)pl.rna_rev_tested) : -1.0;
+		double fwd_rate = (pl.rna_tot_reads > 0) ? (100.0 * (double)pl.rna_target_calls / (double)pl.rna_tot_reads) : 0.0;
+		double rev_est_err = (rev_rate >= 0.0 && fwd_rate > 0.0) ? (100.0 * rev_rate / fwd_rate) : -1.0;
+		if (rev_est_err > 100.0) rev_est_err = 100.0;
+		double rev_lo_pct = 0.0;
+		if (pl.rna_rev_tested > 0 && pl.rna_rev_called > 0) {
+			double n_r = (double)pl.rna_rev_tested, p_r = (double)pl.rna_rev_called / n_r;
+			double z2 = 1.95996398 * 1.95996398;
+			double den = 1.0 + z2 / n_r;
+			double mid = (p_r + z2 / (2.0 * n_r)) / den;
+			double hw = (1.95996398 / den) * sqrt(p_r * (1.0 - p_r) / n_r + z2 / (4.0 * n_r * n_r));
+			rev_lo_pct = 100.0 * ((mid - hw > 0.0) ? (mid - hw) : 0.0);
+		}
+		double rev_err_lo = (fwd_rate > 0.0) ? (100.0 * rev_lo_pct / fwd_rate) : 0.0;
+		fprintf(stderr, "[M::rna_qc] total_reads=%llu gate_pass=%llu (%.2f%%) target_calls=%llu group_calls=%llu (call_rate_per_pass=%.2f%% all=%.2f%%) rev_ctrl=%llu/%llu (random_unrelated=%.2f%%, est_unrelated_err=%.2f%%, lb95=%.2f%%) decoy_calls=%llu est_fdr=%.2f%%\n",
+		        (unsigned long long)pl.rna_tot_reads, (unsigned long long)pl.rna_gate_pass, pass_pct,
+		        (unsigned long long)pl.rna_target_calls, (unsigned long long)pl.rna_group_calls,
+		        cr_pass, cr_pass_all,
+		        (unsigned long long)pl.rna_rev_called, (unsigned long long)pl.rna_rev_tested, rev_rate, rev_est_err, rev_err_lo,
+		        (unsigned long long)pl.rna_decoy_calls, est_fdr);
+		if (pl.rna_gate_pass >= 500 && cr_pass_all < 20.0) {
+			fprintf(stderr, "[W::rna_qc] LOW CALL RATE: only %.1f%% of %llu gate-passing reads called (<20.0%%) — check library/reference match (e.g., degraded, rRNA/small-RNA, or wrong species)\n",
+			        cr_pass_all, (unsigned long long)pl.rna_gate_pass);
+		}
+		if (pl.rna_rev_tested >= 100 && pl.rna_rev_called >= 5 && rev_err_lo >= 10.0) {
+			fprintf(stderr, "[W::rna_qc] elevated random unrelated-signal hit rate (%.1f%% [95%% LB %.1f%%] from %llu/%llu reversed-signal controls; note: measures random unrelated hits, not paralog confusion)\n",
+			        rev_est_err, rev_err_lo, (unsigned long long)pl.rna_rev_called, (unsigned long long)pl.rna_rev_tested);
+		}
 	}
 
 	#ifdef PROFILERH

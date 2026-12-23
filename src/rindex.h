@@ -9,13 +9,14 @@
 #define RI_IDX_MAGIC_BYTE     3
 #define RI_IDX_MAGIC_V25      "RH2p5"
 #define RI_IDX_MAGIC_V25_BYTE 5
-#define RI_IDX_FORMAT_VERSION 1u
-#define RI_I_V25_HDR_FLAGS    (RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_REFSTAT)
+#define RI_IDX_FORMAT_VERSION 3u
+#define RI_I_V25_HDR_FLAGS    (RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_REFSTAT | RI_I_RNA | RI_I_RAW_PLAT_VAL | RI_I_STORE_EXT | RI_I_RNA_REPMASK | RI_I_RNA_REFSKIP)
 #define RI_I_KNOWN_FLAGS      (RI_I_NAIVE | RI_I_MIN | RI_I_BLEND | RI_I_SYNCMER | \
                                RI_I_STORE_SIG | RI_I_SIG_TARGET | RI_I_REV_QUERY | \
                                RI_I_OUT_QUANTIZE | RI_I_NO_EVENT_DETECTION | \
                                RI_I_PERSISTENCE | RI_I_HASHMODE | RI_I_REFSTAT | \
-                               RI_I_MARGINSEL | RI_I_MARGINBLK)
+                               RI_I_MARGINSEL | RI_I_MARGINBLK | \
+                               RI_I_RNA | RI_I_RAW_PLAT_VAL | RI_I_STORE_EXT | RI_I_RNA_REPMASK | RI_I_RNA_REFSKIP)
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,11 @@ typedef struct ri_idx_bucket_s {
 	uint64_t *p; // position array for seeds appearing >1 times
 	void *h;     // hash table indexing _p_ and seeds appearing once
 } ri_idx_bucket_t;
+
+typedef struct ri_ref_ext_s {
+	float val;
+	uint32_t pos_type; /* bits 0..29 = bp pos, bit 30 = tandem-repeat mask, bit 31 = (type > 0 ? 1 : 0) */
+} ri_ref_ext_t;
 
 typedef struct ri_idx_seq_s{
 	char *name;      // name of the db sequence
@@ -76,11 +82,20 @@ typedef struct ri_idx_s{
 	float **R; //reverse
 	uint32_t *r_l_sig; //length of the signals (reverse)
 
+	ri_ref_ext_t *ref_ext;
+	uint64_t *ref_ext_off;
+	uint64_t n_ref_ext;
+	uint64_t m_ref_ext;
+	uint32_t m_ref_ext_seq;
+	uint64_t rep_bp_masked;
+	uint64_t rep_bp_total;
+	int32_t rna_rep_max_p;
+
 } ri_idx_t;
 
 // index reader
 typedef struct ri_idx_reader_s{
-	int is_idx, n_parts;
+	int is_idx, n_parts, load_err;
 	int64_t idx_size;
 	ri_idxopt_t opt;
 	FILE *fp_out;
@@ -90,7 +105,6 @@ typedef struct ri_idx_reader_s{
 	} fp;
 
 	int n_f, cur_f;
-	int load_err;
 	ri_sig_file_t *sfp;
 	char **sf;
 } ri_idx_reader_t;

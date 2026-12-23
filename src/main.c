@@ -102,6 +102,7 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"live-debug",			ko_no_argument,       	385 },
 	{ (char*)"live-no-sig-filter",	ko_no_argument,       	386 },
 	{ (char*)"live-uncalibrated",	ko_no_argument,       	387 },
+	{ (char*)"live-eject-list",	ko_required_argument,	507 },
 #endif
 	{ (char*)"skip-first-events",	ko_required_argument, 	388 },
 	{ (char*)"debug-read",			ko_required_argument, 	389 },
@@ -116,6 +117,63 @@ static ko_longopt_t long_options[] = {
 	{ (char*)"probe-budget",		ko_required_argument,	404 },
 	{ (char*)"seed-encoding",		ko_required_argument,	412 },
 	{ (char*)"query-all-seeds",		ko_no_argument,			415 },
+	{ (char*)"rna",					ko_no_argument,			450 },
+	{ (char*)"rna-polya-trim",		ko_no_argument,			451 },
+	{ (char*)"rna-gene-collapse",	ko_no_argument,			452 },
+	{ (char*)"rna-min-spb",		ko_required_argument,	453 },
+	{ (char*)"rna-spb-max",		ko_required_argument,	454 },
+	{ (char*)"rna-dump-chains",	ko_no_argument,			455 },
+	{ (char*)"raw-plateau-val",	ko_no_argument,			456 },
+	{ (char*)"query-pers-delta",	ko_required_argument,	457 },
+	{ (char*)"store-ref-ext",		ko_no_argument,			458 },
+	{ (char*)"verify-ext-dp",		ko_no_argument,			459 },
+	{ (char*)"verify-top-k",		ko_required_argument,	460 },
+	{ (char*)"verify-band",		ko_required_argument,	461 },
+	{ (char*)"verify-skip-mq",	ko_required_argument,	462 },
+	{ (char*)"verify-min-v",		ko_required_argument,	463 },
+	{ (char*)"verify-min-dv",		ko_required_argument,	464 },
+	{ (char*)"verify-max-ratio",	ko_required_argument,	465 },
+	{ (char*)"rna-early-er",		ko_no_argument,			466 },
+	{ (char*)"rna-merge-chains",	ko_no_argument,			467 },
+	{ (char*)"rna-cal-mapq",		ko_no_argument,			468 },
+	{ (char*)"rna-group-calls",	ko_no_argument,			469 },
+	{ (char*)"rna-rep-mask",		ko_no_argument,			470 },
+	{ (char*)"rna-causal-polya",	ko_no_argument,			471 },
+	{ (char*)"rna-strict-verify",	ko_no_argument,			472 },
+	{ (char*)"rna-group-adapt",	ko_no_argument,			473 },
+	{ (char*)"rna-tiled-verify",	ko_no_argument,			474 },
+	{ (char*)"rna-short-verify",	ko_no_argument,			475 },
+	{ (char*)"rna-pair-gap",		ko_required_argument,	476 },
+	{ (char*)"verify-scale-inv",	ko_required_argument,	477 },
+	{ (char*)"verify-gap-pen",	ko_required_argument,	478 },
+	{ (char*)"verify-tile-floor",	ko_required_argument,	479 },
+	{ (char*)"verify-big-dv",		ko_required_argument,	480 },
+	{ (char*)"verify-z-norm",		ko_no_argument,			481 },
+	{ (char*)"rna-ref-skip",		ko_no_argument,			482 },
+	{ (char*)"rna-dtw-top-k",		ko_required_argument,	483 },
+	{ (char*)"rna-dtw-min-sim",	ko_required_argument,	484 },
+	{ (char*)"rna-dtw-min-dsim",	ko_required_argument,	485 },
+	{ (char*)"rna-dtw-max-len",	ko_required_argument,	486 },
+	{ (char*)"rna-dtw-band",		ko_required_argument,	487 },
+	{ (char*)"rna-dtw-warp-pen",	ko_required_argument,	488 },
+	{ (char*)"rna-dtw-min-ov",		ko_required_argument,	489 },
+	{ (char*)"rna-dtw-agree-dsim",	ko_required_argument,	490 },
+	{ (char*)"rna-border-spb",		ko_required_argument,	491 },
+	{ (char*)"rna-dtw-full-mode",	ko_required_argument,	492 },
+	{ (char*)"rna-dtw-min-z",		ko_required_argument,	493 },
+	{ (char*)"rna-dtw-agree-z",	ko_required_argument,	494 },
+	{ (char*)"rna-min-chain-ext",	ko_required_argument,	495 },
+	{ (char*)"rna-max-full-samples",ko_required_argument,	496 },
+	{ (char*)"rna-rep-max-p",		ko_required_argument,	497 },
+	{ (char*)"rna-dtw-rt-solo",		ko_required_argument,	498 },
+	{ (char*)"rna-qc-rev-stride",	ko_required_argument,	499 },
+	{ (char*)"su-mode",				ko_required_argument,	500 },
+	{ (char*)"su-tv-tol",			ko_required_argument,	501 },
+	{ (char*)"su-drift-margin",		ko_required_argument,	502 },
+	{ (char*)"rna-er-adapt",		ko_required_argument,	503 },
+	{ (char*)"rna-er-floor",		ko_required_argument,	504 },
+	{ (char*)"rna-er-frac",		ko_required_argument,	505 },
+	{ (char*)"rna-er-warmup",		ko_required_argument,	506 },
 	{ (char*)"speed-invariant",		ko_required_argument,	416 },
 	{ (char*)"peak-valley-quant",	ko_required_argument,	417 },
 	{ (char*)"robust-seeds",		ko_no_argument,			418 },
@@ -409,6 +467,90 @@ int ri_set_opt(const char *preset, ri_idxopt_t *io, ri_mapopt_t *mo)
 		mo->flag |= RI_M_NO_ADAPTIVE;
 
 		mo->pri_ratio = 0.0f;
+	} else if (strcmp(preset, "rna") == 0 || strcmp(preset, "rna-sensitive") == 0 || strcmp(preset, "rna-fast") == 0) {
+		/* Dedicated Direct RNA SQK-RNA004 presets (4 kHz, 3'->5', independent of DNA defaults).
+		 * -x rna           : Balanced high-accuracy Direct RNA004 (local-z straddled tc=10, e=10, dual-scale, ref-skip)
+		 * -x rna-sensitive : Shares the -x rna index; deeper probing & lower occ cutoff for maximum recall
+		 * -x rna-fast      : Compact fast index (e=11, single-scale) for maximum channels/core */
+		apply_r10_persistence(io, mo);
+		io->k = 9;
+		io->w = 2;
+		io->sample_rate = 4000; io->bp_per_sec = 115; io->sample_per_base = 4000.0f / 115.0f;
+		mo->sample_rate = 4000; mo->bp_per_sec = 115; mo->sample_per_base = 4000.0f / 115.0f;
+		io->flag |= (RI_I_RNA | RI_I_RAW_PLAT_VAL | RI_I_STORE_EXT | RI_I_STORE_SIG | RI_I_RNA_REPMASK);
+		io->pers_delta = 0.65f;
+		if (strcmp(preset, "rna-fast") == 0) {
+			io->e = 11;
+			io->pers_delta2 = 0.0f;
+			io->hash_mode = 1;
+			io->tc_quant = 1;
+		} else {
+			io->e = 10;
+			io->pers_delta2 = 0.45f;
+			io->hash_mode = 2;
+			io->tc_quant = 10;
+			io->flag |= RI_I_RNA_REFSKIP;
+		}
+		/* RNA004 4 kHz Real-Time defaults (add --disable-adaptive for entire-strand mode) */
+		mo->chunk_size = 10000;
+		mo->max_num_chunk = 12;
+		mo->tv_lambda = 2.5f;
+		mo->tv_speed_scale = 0.5f;
+		mo->tv_pivot = 38.0f;
+		mo->q_pers_delta = 0.35f;
+		mo->rna_min_spb = 27.0f;
+		mo->rna_border_spb = 30.0f;
+		mo->rna_spb_max = 160.0f;
+		/* RNA mature-transcript chaining (tighter than intron/SV-tolerant DNA) */
+		mo->bw = 200;
+		mo->chain_gap_scale = 1.2f;
+		mo->max_target_gap_length = 2000;
+		mo->max_query_gap_length = 2000;
+		mo->min_chaining_score = 12;
+		mo->min_events = 20;
+		mo->mid_occ_frac = 0.002f;
+		mo->probe_budget = 9;
+		if (strcmp(preset, "rna-sensitive") == 0) {
+			mo->probe_budget = 16;
+			mo->mid_occ_frac = 0.001f;
+		}
+		/* Subcritical anchor-grounded tiled extrema SW + joint DTW_semiglobal rescue */
+		mo->flag |= (RI_M_RNA_POLYA_TRIM | RI_M_RNA_CAUSAL_POLYA | RI_M_RNA_GENE_COLLAPSE |
+		             RI_M_RNA_EARLY_ER | RI_M_RNA_MERGE_CHAINS | RI_M_RNA_CAL_MAPQ |
+		             RI_M_RNA_GROUP_CALLS | RI_M_RNA_STRICT_VERIFY | RI_M_RNA_TILED_VERIFY |
+		             RI_M_RNA_SHORT_VERIFY | RI_M_RAW_PLAT_VAL | RI_M_VERIFY_EXT_DP);
+		mo->verify_top_k = 64;
+		mo->verify_band = 50;
+		mo->verify_skip_mq = 30;
+		mo->verify_scale_inv = 2.6f;
+		mo->verify_gap_pen = 0.70f;
+		mo->verify_tile_floor = 14.0f;
+		mo->verify_min_v = 20.0f;
+		mo->verify_min_dv = 8.0f;
+		mo->verify_max_ratio = 0.80f;
+		mo->verify_big_dv = 25.0f;
+		mo->rna_dtw_top_k = 24;
+		mo->rna_dtw_band = 0;
+		mo->rna_dtw_max_len = 450;
+		mo->rna_dtw_min_ov = 120;
+		mo->rna_dtw_min_sim = 0.45f;
+		mo->rna_dtw_min_dsim = 0.035f;
+		mo->rna_dtw_agree_dsim = 0.015f;
+		mo->rna_dtw_full_mode = 1;
+		mo->rna_dtw_min_z = 3.5f;
+		mo->rna_dtw_agree_z = 2.5f;
+		mo->rna_min_chain_ext = 0;
+		mo->rna_max_full_samples = 1000000u;
+		io->rna_rep_max_p = 400;
+		mo->rna_dtw_rt_solo = 0;
+		mo->rna_qc_rev_stride = -1; /* auto front-loaded: 1/10 up to 20k reads, then 1/200 */
+		mo->rna_er_adapt = 1;
+		mo->rna_er_floor = 18.0f;
+		mo->rna_er_frac = 0.72f;
+		mo->rna_er_warmup = 2000u;
+		mo->su_mode = 1;
+		mo->su_tv_tol = 0.15f;
+		mo->su_drift_margin = 0.05f;
 	} else if (strcmp(preset, "sequence-until") == 0) {
 		//default
 	} else return -1;
@@ -536,7 +678,7 @@ int main(int argc, char *argv[])
 	o = KETOPT_INIT;
 
 	int q_set_by_user = 0, n_buckets_set_by_user = 0;
-	int diff_set_by_user = 0, skip_first_set_by_user = 0;
+	int diff_set_by_user = 0, skip_first_set_by_user = 0, rna_er_adapt_set_by_user = 0;
 	while ((c = ketopt(&o, argc, argv, 1, opt_str, long_options)) >= 0) {
 		if (c == 'd') fnw = o.arg;
 		else if (c == 'p') fpore = o.arg;
@@ -677,6 +819,7 @@ int main(int argc, char *argv[])
 		else if (c == 385) live_opt.debug = 1; // --live-debug
 		else if (c == 386) live_opt.no_sig_filter = 1; // --live-no-sig-filter
 		else if (c == 387) live_opt.uncalibrated = 1; // --live-uncalibrated
+		else if (c == 507) live_opt.eject_list_path = o.arg; // --live-eject-list
 #endif
 		else if (c == 388) { opt.skip_first_events = (uint32_t)atoi(o.arg); skip_first_set_by_user = 1; } // --skip-first-events
 		else if (c == 389) opt.debug_read = o.arg; // --debug-read
@@ -705,6 +848,68 @@ int main(int argc, char *argv[])
 		else if (c == 404) { opt.probe_budget = atoi(o.arg); } // --probe-budget
 		else if (c == 412) { ipt.hash_mode = atoi(o.arg); if (ipt.hash_mode > 0) ipt.flag |= RI_I_HASHMODE; } // --seed-encoding
 		else if (c == 415) { opt.q_no_min = 1; } // --query-all-seeds
+		else if (c == 450) { ipt.flag |= RI_I_RNA; ipt.sample_rate = 4000; ipt.bp_per_sec = 100; ipt.sample_per_base = 40.0f; opt.sample_rate = 4000; opt.bp_per_sec = 100; opt.sample_per_base = 40.0f; } // --rna
+		else if (c == 451) { opt.flag |= RI_M_RNA_POLYA_TRIM; } // --rna-polya-trim
+		else if (c == 452) { opt.flag |= RI_M_RNA_GENE_COLLAPSE; } // --rna-gene-collapse
+		else if (c == 453) { opt.rna_min_spb = atof(o.arg); ipt.rna_min_spb = opt.rna_min_spb; if (!rna_er_adapt_set_by_user) opt.rna_er_adapt = 0; } // --rna-min-spb
+		else if (c == 454) { opt.rna_spb_max = atof(o.arg); ipt.rna_spb_max = opt.rna_spb_max; } // --rna-spb-max
+		else if (c == 455) { opt.flag |= RI_M_RNA_DUMP_CHAINS; } // --rna-dump-chains
+		else if (c == 456) { opt.flag |= RI_M_RAW_PLAT_VAL; ipt.flag |= RI_I_RAW_PLAT_VAL; } // --raw-plateau-val
+		else if (c == 457) { opt.q_pers_delta = atof(o.arg); } // --query-pers-delta
+		else if (c == 458) { ipt.flag |= RI_I_STORE_EXT; } // --store-ref-ext
+		else if (c == 459) { opt.flag |= RI_M_VERIFY_EXT_DP; } // --verify-ext-dp
+		else if (c == 460) { opt.verify_top_k = atoi(o.arg); } // --verify-top-k
+		else if (c == 461) { opt.verify_band = atoi(o.arg); } // --verify-band
+		else if (c == 462) { opt.verify_skip_mq = atoi(o.arg); } // --verify-skip-mq
+		else if (c == 463) { opt.verify_min_v = atof(o.arg); } // --verify-min-v
+		else if (c == 464) { opt.verify_min_dv = atof(o.arg); } // --verify-min-dv
+		else if (c == 465) { opt.verify_max_ratio = atof(o.arg); } // --verify-max-ratio
+		else if (c == 466) { opt.flag |= RI_M_RNA_EARLY_ER; } // --rna-early-er
+		else if (c == 467) { opt.flag |= RI_M_RNA_MERGE_CHAINS; } // --rna-merge-chains
+		else if (c == 468) { opt.flag |= RI_M_RNA_CAL_MAPQ; } // --rna-cal-mapq
+		else if (c == 469) { opt.flag |= RI_M_RNA_GROUP_CALLS; } // --rna-group-calls
+		else if (c == 470) { ipt.flag |= RI_I_RNA_REPMASK; } // --rna-rep-mask
+		else if (c == 471) { opt.flag |= RI_M_RNA_CAUSAL_POLYA; } // --rna-causal-polya
+		else if (c == 472) { opt.flag |= RI_M_RNA_STRICT_VERIFY; } // --rna-strict-verify
+		else if (c == 473) { opt.flag |= RI_M_RNA_GROUP_ADAPT; } // --rna-group-adapt
+		else if (c == 474) { opt.flag |= RI_M_RNA_TILED_VERIFY; } // --rna-tiled-verify
+		else if (c == 475) { opt.flag |= RI_M_RNA_SHORT_VERIFY; } // --rna-short-verify
+		else if (c == 476) { opt.verify_pair_gap = atof(o.arg); } // --rna-pair-gap
+		else if (c == 477) { opt.verify_scale_inv = atof(o.arg); } // --verify-scale-inv
+		else if (c == 478) { opt.verify_gap_pen = atof(o.arg); } // --verify-gap-pen
+		else if (c == 479) { opt.verify_tile_floor = atof(o.arg); } // --verify-tile-floor
+		else if (c == 480) { opt.verify_big_dv = atof(o.arg); } // --verify-big-dv
+		else if (c == 481) { opt.flag |= RI_M_RNA_VERIFY_ZNORM; } // --verify-z-norm
+		else if (c == 482) { ipt.flag |= RI_I_RNA_REFSKIP; } // --rna-ref-skip
+		else if (c == 483) { opt.rna_dtw_top_k = atoi(o.arg); } // --rna-dtw-top-k
+		else if (c == 484) { opt.rna_dtw_min_sim = atof(o.arg); } // --rna-dtw-min-sim
+		else if (c == 485) { opt.rna_dtw_min_dsim = atof(o.arg); } // --rna-dtw-min-dsim
+		else if (c == 486) { opt.rna_dtw_max_len = atoi(o.arg); } // --rna-dtw-max-len
+		else if (c == 487) { opt.rna_dtw_band = atoi(o.arg); } // --rna-dtw-band
+		else if (c == 488) { opt.rna_dtw_warp_pen = atof(o.arg); } // --rna-dtw-warp-pen
+		else if (c == 489) { opt.rna_dtw_min_ov = atoi(o.arg); } // --rna-dtw-min-ov
+		else if (c == 490) { opt.rna_dtw_agree_dsim = atof(o.arg); } // --rna-dtw-agree-dsim
+		else if (c == 491) { opt.rna_border_spb = atof(o.arg); } // --rna-border-spb
+		else if (c == 492) { opt.rna_dtw_full_mode = atoi(o.arg); } // --rna-dtw-full-mode
+		else if (c == 493) { opt.rna_dtw_min_z = atof(o.arg); } // --rna-dtw-min-z
+		else if (c == 494) { opt.rna_dtw_agree_z = atof(o.arg); } // --rna-dtw-agree-z
+		else if (c == 495) { opt.rna_min_chain_ext = atoi(o.arg); } // --rna-min-chain-ext
+		else if (c == 496) { opt.rna_max_full_samples = (uint32_t)strtoul(o.arg, NULL, 10); } // --rna-max-full-samples
+		else if (c == 497) { ipt.rna_rep_max_p = atoi(o.arg); } // --rna-rep-max-p
+		else if (c == 498) { opt.rna_dtw_rt_solo = atoi(o.arg); } // --rna-dtw-rt-solo
+		else if (c == 499) { opt.rna_qc_rev_stride = atoi(o.arg); } // --rna-qc-rev-stride
+		else if (c == 500) { // --su-mode
+			if (strcmp(o.arg, "bonferroni") == 0) opt.su_mode = 0;
+			else if (strcmp(o.arg, "rna-profile") == 0) opt.su_mode = 1;
+			else if (strcmp(o.arg, "rna-prop") == 0) opt.su_mode = 2;
+			else { fprintf(stderr, "[ERROR] unknown --su-mode \"%s\" (expected bonferroni, rna-profile, or rna-prop)\n", o.arg); return 1; }
+		}
+		else if (c == 501) { opt.su_tv_tol = atof(o.arg); } // --su-tv-tol
+		else if (c == 502) { opt.su_drift_margin = atof(o.arg); } // --su-drift-margin
+		else if (c == 503) { opt.rna_er_adapt = atoi(o.arg); rna_er_adapt_set_by_user = 1; } // --rna-er-adapt
+		else if (c == 504) { opt.rna_er_floor = atof(o.arg); } // --rna-er-floor
+		else if (c == 505) { opt.rna_er_frac = atof(o.arg); } // --rna-er-frac
+		else if (c == 506) { opt.rna_er_warmup = (uint32_t)strtoul(o.arg, NULL, 10); } // --rna-er-warmup
 		else if (c == 416) { opt.speed_inv = atof(o.arg); ipt.speed_inv = opt.speed_inv; } // --speed-invariant
 		else if (c == 417) { ipt.tc_quant = atoi(o.arg); if (ipt.tc_quant > 0) ipt.flag |= RI_I_HASHMODE; } // --peak-valley-quant
 		else if (c == 418) { ipt.flag |= (RI_I_HASHMODE | RI_I_MARGINSEL); } // --robust-seeds
@@ -754,8 +959,8 @@ int main(int argc, char *argv[])
 	{
 		int extra_bits = (ipt.flag & RI_I_PERSISTENCE) ? (1 + (ipt.pers_delta2 > 0.0f ? 1 : 0)) : 0;
 		int eff_q = ipt.q;
-		if (ipt.tc_quant == 1 || ipt.tc_quant == 2) eff_q = 2;
-		else if (ipt.tc_quant == 3 || ipt.tc_quant == 4) eff_q = 3;
+		if (ipt.tc_quant == 1 || ipt.tc_quant == 2 || ipt.tc_quant == 5 || ipt.tc_quant == 7 || ipt.tc_quant == 9 || ipt.tc_quant == 11) eff_q = 2;
+		else if (ipt.tc_quant == 3 || ipt.tc_quant == 4 || ipt.tc_quant == 6 || ipt.tc_quant == 8 || ipt.tc_quant == 10) eff_q = 3;
 		if (ipt.e * eff_q + extra_bits > 64 - 6) {
 			fprintf(stderr, "[ERROR] hash bit budget exceeded (64 - RI_HASH_SHIFT = 58): e=%d, q=%d, extra=%d, total=%d.\n", ipt.e, eff_q, extra_bits, ipt.e * eff_q + extra_bits);
 			return 1;
@@ -882,6 +1087,7 @@ int main(int argc, char *argv[])
 			fprintf(fp_help, "    --live-debug              print chunk metadata to stderr (no mapping)\n");
 			fprintf(fp_help, "    --live-no-sig-filter      disable 30-200 pA signal filter in streaming\n");
 			fprintf(fp_help, "    --live-uncalibrated       request uncalibrated data, apply per-channel cal\n");
+			fprintf(fp_help, "    --live-eject-list FILE    file of gene IDs/prefixes to eject (default: eject all mapped)\n");
 #endif
 		}
 
@@ -1209,6 +1415,7 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "[ERROR] failed to load or construct any index from '%s'\n", argv[o.ind]);
 	}
 	ri_idx_reader_close(idx_rdr);
+	if (idx_load_failed) { fprintf(stderr, "[ERROR] failed to load or construct any index from '%s'\n", argv[o.ind]); return 1; }
 	if(pore.pore_vals)free(pore.pore_vals);
 	if(pore.pore_inds)free(pore.pore_inds);
 	/* Free legacy full-load hashes (will be NULL when using indexed batch path) */

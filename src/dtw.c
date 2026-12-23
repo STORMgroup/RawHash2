@@ -640,6 +640,51 @@ float DTW_semiglobal(const float* a_values, uint32_t a_length, const float* b_va
  * a is aligned fully (globally) to the best matching substring of b (i.e., b is not aligned globally)
  * a is typically the shorter sequence
  */
+float DTW_semiglobal_banded(const float* a_values, uint32_t a_length, const float* b_values, uint32_t b_length, int diag_off, int band_radius, float warp_pen){
+	if (a_length == 0 || b_length == 0) return 1e10f;
+	if (band_radius < 4) band_radius = 4;
+	int W = 2 * band_radius + 1;
+	float st_prev[256], st_curr[256];
+	float *prev = (W + 2 <= 256) ? st_prev : (float*)malloc((size_t)(W + 2) * sizeof(float));
+	float *curr = (W + 2 <= 256) ? st_curr : (float*)malloc((size_t)(W + 2) * sizeof(float));
+	const float INF = 1e10f;
+	int aL = (int)a_length, bL = (int)b_length;
+	{
+		int j0 = diag_off - band_radius;
+		float a0 = a_values[0];
+		for (int k = 0; k < W; ++k) {
+			int j = j0 + k;
+			prev[k] = (j >= 0 && j < bL) ? DISTANCE(a0, b_values[j]) : INF;
+		}
+	}
+	for (int i = 1; i < aL; ++i) {
+		int j0 = i + diag_off - band_radius;
+		float ai = a_values[i];
+		int k0 = (0 - j0 > 0) ? (0 - j0) : 0;
+		int k1 = (bL - 1 - j0 < W - 1) ? (bL - 1 - j0) : (W - 1);
+		for (int k = 0; k < k0 && k < W; ++k) curr[k] = INF;
+		float left_val = INF;
+		for (int k = k0; k <= k1; ++k) {
+			int j = j0 + k;
+			float d_diag = prev[k];
+			float d_up   = (k + 1 < W) ? (prev[k + 1] + warp_pen) : INF;
+			float d_left = left_val + warp_pen;
+			float m = d_diag;
+			if (d_up < m) m = d_up;
+			if (d_left < m) m = d_left;
+			float c = m + DISTANCE(ai, b_values[j]);
+			curr[k] = c;
+			left_val = c;
+		}
+		for (int k = (k1 >= 0 ? k1 + 1 : 0); k < W; ++k) curr[k] = INF;
+		float *tmp = prev; prev = curr; curr = tmp;
+	}
+	float best = INF;
+	for (int k = 0; k < W; ++k) if (prev[k] < best) best = prev[k];
+	if (W + 2 > 256) { free(prev); free(curr); }
+	return best;
+}
+
 float DTW_semiglobal_slow(const float* a_values, uint32_t a_length, const float* b_values, uint32_t b_length, bool exclude_last_element){
 	uint32_t i, j;
 	float *dp;

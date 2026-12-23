@@ -23,6 +23,7 @@ typedef struct ri_live_opt_s {
 	int debug;               /* 1 = print chunk metadata to stderr, no mapping */
 	int no_sig_filter;       /* 1 = disable 30-200 pA signal filter [0] */
 	int uncalibrated;        /* 1 = request UNCALIBRATED data and apply per-channel cal [0] */
+	const char *eject_list_path; /* path to gene/target eject list (NULL = eject all mapped) */
 } ri_live_opt_t;
 
 /**

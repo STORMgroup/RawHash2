@@ -40,6 +40,9 @@ typedef struct ri_reg1_s{
 	uint32_t offset;
 	uint64_t cum_samples;
 	uint64_t cum_extrema;
+	uint64_t proc_samples;
+	ri_ref_ext_t *q_ext;
+	uint32_t n_q_ext, m_q_ext;
 	float *tail_sig;
 	uint32_t tail_len;
 	uint32_t tail_cap;
@@ -54,6 +57,21 @@ typedef struct ri_reg1_s{
 	int n_cregs;
 	uint32_t ext_s_qs, ext_s_qe;
 	int ext_chunked;
+	uint8_t early_abort;
+	uint8_t verified_or_highmq;
+	uint8_t grp_accepted;
+	uint8_t polya_found;
+	uint8_t passed_er_fin;
+	uint8_t accept_path;
+	uint8_t rev_ctrl_tested;
+	uint8_t rev_ctrl_called;
+	uint32_t polya_samples;
+	uint32_t polya_scan_samples;
+	char *tied_genes;
+	float tied_v1;
+	mm_reg1_t tied_creg;
+	uint8_t has_tied_creg;
+	float er_fin;
 } ri_reg1_t;
 
 typedef struct pipeline_ms{
@@ -73,6 +91,20 @@ typedef struct pipeline_ms{
 	int64_t cur_file_base, cur_file_size, cur_file_consumed; /* step-0 byte tracking */
 	int pf_on, pf_stop, pf_done; /* prefetch thread lifecycle (pf_stop/pf_done atomic) */
 	pthread_t pf_tid;
+	uint64_t rna_tot_reads;
+	uint64_t rna_gate_pass;
+	uint64_t rna_target_calls;
+	uint64_t rna_group_calls;
+	uint64_t rna_decoy_calls;
+	uint64_t rna_rev_tested;
+	uint64_t rna_rev_called;
+	int rna_er_cal_done;
+	float rna_eff_er_min;
+	float rna_eff_er_border;
+	uint32_t rna_cal_seen;
+	uint32_t rna_cal_n;
+	uint32_t rna_cal_cap;
+	float *rna_cal_ers;
 } pipeline_mt;
 
 typedef struct step_ms{
@@ -101,6 +133,8 @@ typedef struct step_ms{
 #endif
 	int no_sig_filter;
 	uint32_t max_sig_len;
+	int use_batch_opt;
+	int worker_off;
 } step_mt;
 
 /**

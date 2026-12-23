@@ -1033,6 +1033,7 @@ void ri_sketch_extrema_ex(void *km,
                           int ref_margin_sel,
                           int probe_budget,
                           float probe_margin,
+                          const uint8_t *ext_rep,
                           mm128_v *p)
 {
 	(void)diff;
@@ -1050,12 +1051,34 @@ void ri_sketch_extrema_ex(void *km,
 	static const float TC_V3[4] = { -1.60f, -1.26f, -0.82f, -0.34f };
 	static const float TC_P4[5] = { 0.16f, 0.56f, 0.96f, 1.36f, 1.76f };
 	static const float TC_V4[5] = { -1.72f, -1.36f, -0.98f, -0.58f, -0.14f };
+	/* RNA004-calibrated joint read+ref tables (Stage 6) */
+	static const float TC_P5[3] = { 0.57f, 0.93f, 1.24f };
+	static const float TC_V5[3] = { -1.16f, -0.94f, -0.68f };
+	static const float TC_P6[4] = { 0.48f, 0.81f, 1.05f, 1.31f };
+	static const float TC_V6[4] = { -1.21f, -1.02f, -0.85f, -0.61f };
+	static const float TC_P7[3] = { 0.61f, 1.03f, 1.41f };
+	static const float TC_V7[3] = { -1.33f, -1.04f, -0.73f };
+	static const float TC_P8[4] = { 0.51f, 0.88f, 1.18f, 1.50f };
+	static const float TC_V8[4] = { -1.40f, -1.15f, -0.92f, -0.64f };
+	static const float TC_P9[3] = { 0.45f, 0.92f, 1.38f };
+	static const float TC_V9[3] = { -1.30f, -0.92f, -0.54f };
+	static const float TC_P10[4] = { 0.35f, 0.72f, 1.09f, 1.46f };
+	static const float TC_V10[4] = { -1.38f, -1.07f, -0.76f, -0.45f };
+	static const float TC_P11[3] = { 0.48f, 1.00f, 1.50f };
+	static const float TC_V11[3] = { -1.52f, -1.04f, -0.56f };
 	const float *tc_pe = NULL, *tc_ve = NULL;
 	int tc_B = 0;
 	if (tc_quant == 1)      { tc_pe = TC_P1; tc_ve = TC_V1; tc_B = 4; }
 	else if (tc_quant == 2) { tc_pe = TC_P2; tc_ve = TC_V2; tc_B = 4; }
 	else if (tc_quant == 3) { tc_pe = TC_P3; tc_ve = TC_V3; tc_B = 5; }
 	else if (tc_quant == 4) { tc_pe = TC_P4; tc_ve = TC_V4; tc_B = 6; }
+	else if (tc_quant == 5) { tc_pe = TC_P5; tc_ve = TC_V5; tc_B = 4; }
+	else if (tc_quant == 6) { tc_pe = TC_P6; tc_ve = TC_V6; tc_B = 5; }
+	else if (tc_quant == 7) { tc_pe = TC_P7; tc_ve = TC_V7; tc_B = 4; }
+	else if (tc_quant == 8) { tc_pe = TC_P8; tc_ve = TC_V8; tc_B = 5; }
+	else if (tc_quant == 9) { tc_pe = TC_P9; tc_ve = TC_V9; tc_B = 4; }
+	else if (tc_quant == 10) { tc_pe = TC_P10; tc_ve = TC_V10; tc_B = 5; }
+	else if (tc_quant == 11) { tc_pe = TC_P11; tc_ve = TC_V11; tc_B = 4; }
 	const uint64_t id_shift = (uint64_t)id << RI_ID_SHIFT;
 	const uint64_t mask58 = (1ULL << (64U - RI_HASH_SHIFT)) - 1ULL;
 	const uint32_t mask_quant_bit = (1U << quant_bit) - 1U;
@@ -1081,7 +1104,28 @@ void ri_sketch_extrema_ex(void *km,
 		if (ref_margin_sel > 0 && w > 1) pthread_once(&g_mrisk_lut_once, init_mrisk_lut);
 		uint32_t wq[32], walt[32];
 		float wmarg[32], wv[32];
+		uint32_t seg_pos = 0;
 		for (uint32_t t = 0; t < n_mers; ++t) {
+			if (ext_rep) {
+				int has_rep = 0;
+				for (uint32_t j = 0; j < need; ++j) {
+					if (ext_rep[t + j]) { has_rep = 1; break; }
+				}
+				if (has_rep) {
+					if (ref_margin_sel == 2 && w > 1) {
+						if (blk_cnt > 0 && blk_key != UINT64_MAX) rh_kv_push(mm128_t, km, *p, blk_best);
+						blk_cnt = 0; blk_key = UINT64_MAX;
+					} else if (w > 0 && min.x != UINT64_MAX) {
+						rh_kv_push(mm128_t, km, *p, min);
+						min.x = min.y = UINT64_MAX; min_k = UINT64_MAX; buf_pos = 0; min_pos = 0;
+						memset(buf, 0xff, (size_t)w * sizeof(mm128_t));
+						memset(kbuf, 0xff, (size_t)w * sizeof(uint64_t));
+					}
+					seg_pos = 0;
+					continue;
+				}
+			}
+			++seg_pos;
 			if (hash_mode == 1 || hash_mode == 2) {
 				float sum = 0.0f;
 				for (int j = 0; j < e; ++j) sum += vals[t + (uint32_t)j];
@@ -1144,10 +1188,10 @@ void ri_sketch_extrema_ex(void *km,
 						blk_cnt = 0; blk_key = UINT64_MAX;
 					}
 				} else {
-					emit_with_key_minimizer(km, info, sel_key, t + 1, w, 1, buf, kbuf, &buf_pos, &min, &min_k, &min_pos, p);
+					emit_with_key_minimizer(km, info, sel_key, seg_pos, w, 1, buf, kbuf, &buf_pos, &min, &min_k, &min_pos, p);
 				}
 			} else {
-				emit_with_minimizer(km, info, t + 1, w, 1, buf, &buf_pos, &min, &min_pos, p);
+				emit_with_minimizer(km, info, seg_pos, w, 1, buf, &buf_pos, &min, &min_pos, p);
 			}
 			if (probe_budget > 0 && (tc_B > 1 || n_buckets > 1)) {
 				if (tc_B > 0) {
@@ -1185,5 +1229,117 @@ void ri_sketch_extrema_ex(void *km,
 		} else if (w > 0 && min.x != UINT64_MAX) {
 			rh_kv_push(mm128_t, km, *p, min);
 		}
+	}
+}
+
+void ri_sketch_extrema_refskip(void *km, const float *vals, const uint32_t *positions,
+                               const int8_t *types, uint32_t id, int strand, uint32_t len,
+                               int e, uint32_t quant_bit, uint32_t n_buckets, int k,
+                               float fine_min, float fine_max, float fine_range,
+                               int has_scale_bit, int scale_id, int hash_mode, int tc_quant,
+                               float max_swing, const uint8_t *ext_rep, mm128_v *p)
+{
+	if (e <= 2 || e > 30 || len < (uint32_t)(e + 2)) return;
+	static const float TC_P1[3] = { 0.32f, 0.78f, 1.28f };
+	static const float TC_V1[3] = { -1.36f, -0.84f, -0.34f };
+	static const float TC_P2[3] = { 0.582f, 0.992f, 1.352f };
+	static const float TC_V2[3] = { -1.362f, -1.062f, -0.682f };
+	static const float TC_P3[4] = { 0.32f, 0.76f, 1.22f, 1.66f };
+	static const float TC_V3[4] = { -1.60f, -1.26f, -0.82f, -0.34f };
+	static const float TC_P4[5] = { 0.16f, 0.56f, 0.96f, 1.36f, 1.76f };
+	static const float TC_V4[5] = { -1.72f, -1.36f, -0.98f, -0.58f, -0.14f };
+	static const float TC_P5[3] = { 0.57f, 0.93f, 1.24f };
+	static const float TC_V5[3] = { -1.16f, -0.94f, -0.68f };
+	static const float TC_P6[4] = { 0.48f, 0.81f, 1.05f, 1.31f };
+	static const float TC_V6[4] = { -1.21f, -1.02f, -0.85f, -0.61f };
+	static const float TC_P7[3] = { 0.61f, 1.03f, 1.41f };
+	static const float TC_V7[3] = { -1.33f, -1.04f, -0.73f };
+	static const float TC_P8[4] = { 0.51f, 0.88f, 1.18f, 1.50f };
+	static const float TC_V8[4] = { -1.40f, -1.15f, -0.92f, -0.64f };
+	static const float TC_P9[3] = { 0.45f, 0.92f, 1.38f };
+	static const float TC_V9[3] = { -1.30f, -0.92f, -0.54f };
+	static const float TC_P10[4] = { 0.35f, 0.72f, 1.09f, 1.46f };
+	static const float TC_V10[4] = { -1.38f, -1.07f, -0.76f, -0.45f };
+	static const float TC_P11[3] = { 0.48f, 1.00f, 1.50f };
+	static const float TC_V11[3] = { -1.52f, -1.04f, -0.56f };
+	const float *tc_pe = NULL, *tc_ve = NULL;
+	int tc_B = 0;
+	if (tc_quant == 1)      { tc_pe = TC_P1; tc_ve = TC_V1; tc_B = 4; }
+	else if (tc_quant == 2) { tc_pe = TC_P2; tc_ve = TC_V2; tc_B = 4; }
+	else if (tc_quant == 3) { tc_pe = TC_P3; tc_ve = TC_V3; tc_B = 5; }
+	else if (tc_quant == 4) { tc_pe = TC_P4; tc_ve = TC_V4; tc_B = 6; }
+	else if (tc_quant == 5) { tc_pe = TC_P5; tc_ve = TC_V5; tc_B = 4; }
+	else if (tc_quant == 6) { tc_pe = TC_P6; tc_ve = TC_V6; tc_B = 5; }
+	else if (tc_quant == 7) { tc_pe = TC_P7; tc_ve = TC_V7; tc_B = 4; }
+	else if (tc_quant == 8) { tc_pe = TC_P8; tc_ve = TC_V8; tc_B = 5; }
+	else if (tc_quant == 9) { tc_pe = TC_P9; tc_ve = TC_V9; tc_B = 4; }
+	else if (tc_quant == 10) { tc_pe = TC_P10; tc_ve = TC_V10; tc_B = 5; }
+	else if (tc_quant == 11) { tc_pe = TC_P11; tc_ve = TC_V11; tc_B = 4; }
+	const uint64_t id_shift = (uint64_t)id << RI_ID_SHIFT;
+	const uint64_t mask58 = (1ULL << (64U - RI_HASH_SHIFT)) - 1ULL;
+	const uint32_t mask_quant_bit = (1U << quant_bit) - 1U;
+	float edges[130];
+	compute_quant_edges(fine_min, fine_max, fine_range, n_buckets, edges);
+	uint32_t span = (uint32_t)(k + e - 1);
+	if (span >= (1U << RI_HASH_SHIFT)) span = (1U << RI_HASH_SHIFT) - 1;
+	uint32_t n_win = len - (uint32_t)(e + 2) + 1;
+	float sub_v[32], wv[32];
+	int8_t sub_t[32];
+	for (uint32_t t = 0; t < n_win; ++t) {
+		if (ext_rep) {
+			int has_rep = 0;
+			for (int j = 0; j < e + 2; ++j) if (ext_rep[t + (uint32_t)j]) { has_rep = 1; break; }
+			if (has_rep) continue;
+		}
+		/* Find interior adjacent pair (j, j+1) with smallest swing amplitude */
+		int best_j = -1;
+		float best_sw = 1e9f;
+		for (int j = 1; j <= e - 1; ++j) {
+			float sw = fabsf(vals[t + (uint32_t)j + 1] - vals[t + (uint32_t)j]);
+			if (sw < best_sw) { best_sw = sw; best_j = j; }
+		}
+		if (best_j < 0 || best_sw > max_swing) continue;
+		int out_i = 0;
+		for (int j = 0; j < e + 2; ++j) {
+			if (j == best_j || j == best_j + 1) continue;
+			sub_v[out_i] = vals[t + (uint32_t)j];
+			sub_t[out_i] = types[t + (uint32_t)j];
+			++out_i;
+		}
+		if (hash_mode == 1 || hash_mode == 2) {
+			float sum = 0.0f;
+			for (int j = 0; j < e; ++j) sum += sub_v[j];
+			float mu = sum / (float)e;
+			float inv_sd = 1.0f;
+			if (hash_mode == 2) {
+				float var = 0.0f;
+				for (int j = 0; j < e; ++j) { float d = sub_v[j] - mu; var += d * d; }
+				inv_sd = 1.0f / sqrtf(var / (float)e + 1e-4f);
+			}
+			for (int j = 0; j < e; ++j) wv[j] = (sub_v[j] - mu) * inv_sd;
+		} else {
+			for (int j = 0; j < e; ++j) wv[j] = sub_v[j];
+		}
+		uint64_t qv = 0;
+		if (tc_B > 0) {
+			for (int j = 0; j < e; ++j) {
+				const float *te = (sub_t[j] > 0) ? tc_pe : tc_ve;
+				int ne = tc_B - 1;
+				uint32_t q = 0;
+				while ((int)q < ne && wv[j] >= te[q]) ++q;
+				qv = qv * (uint64_t)tc_B + (uint64_t)q;
+			}
+		} else {
+			for (int j = 0; j < e; ++j) {
+				uint32_t q0, a0; float m0;
+				quantize_with_margin(wv[j], edges, fine_min, fine_max, fine_range, n_buckets, mask_quant_bit, &q0, &a0, &m0);
+				qv = (qv << quant_bit) | (uint64_t)q0;
+			}
+		}
+		uint8_t typ0 = (sub_t[0] > 0) ? 1 : 0;
+		mm128_t info;
+		info.x = pack_extrema_hash(qv, typ0, has_scale_bit, scale_id, mask58, span);
+		info.y = id_shift | ((uint64_t)positions[t] << RI_POS_SHIFT) | (uint64_t)strand;
+		rh_kv_push(mm128_t, km, *p, info);
 	}
 }

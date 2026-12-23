@@ -23,6 +23,11 @@ typedef struct ri_su_s {
 	uint32_t min_reads;         /* min total processed reads before first check (default 1000) */
 	uint32_t test_freq;         /* evaluate stopping rule every test_freq processed reads (default 500) */
 	int use_samples;            /* 0 = read counts (unit weight), 1 = raw signal samples (per-taxon delta-method var) */
+	int mode;                   /* 0 = simultaneous Bonferroni Wilson (DNA/metagenomics), 1 = RNA whole-profile TV+GT, 2 = RNA marginal 95% prop-of-genes */
+	double tv_tol;              /* max plug-in TV + 0.5*Good-Turing missing mass for mode 1 (default 0.15) */
+	double drift_margin;        /* min split-half TV excess over null expectation for mode > 0 (default 0.05) */
+	double last_tv_half_obs;
+	double last_tv_half_exp;
 
 	/* Cumulative state (64-bit / double, overflow-safe) */
 	uint64_t total_reads;
@@ -67,8 +72,14 @@ int ri_su_validate_opts(double rel_tol, double min_abund, double alpha, double d
 ri_su_t *ri_su_init(uint32_t n_seq, char *const *seq_names, const char *taxon_map_path,
                     double rel_tol, double min_abund, double alpha, double drift_alpha,
                     uint32_t min_reads, uint32_t test_freq, int use_samples);
+ri_su_t *ri_su_init_ex(uint32_t n_seq, char *const *seq_names, const char *taxon_map_path,
+                       double rel_tol, double min_abund, double alpha, double drift_alpha,
+                       uint32_t min_reads, uint32_t test_freq, int use_samples, int rna_gene_mode);
 
 /** Free all memory associated with a Sequence Until controller. */
+void ri_su_set_mode(ri_su_t *su, int mode, double tv_tol);
+void ri_su_set_drift_margin(ri_su_t *su, double drift_margin);
+
 void ri_su_destroy(ri_su_t *su);
 
 /**
