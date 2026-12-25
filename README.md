@@ -387,11 +387,22 @@ rawhash2 --seg-plugin ./libmyseg.so --seg-plugin-args "model=model.onnx" -t 32 r
 
 ### CRANE event correction
 
-`--crane libcrane.so` corrects the events of each chunk with [CRANE](https://github.com/STORMgroup/CRANE)'s HMM right after they are segmented and normalized (built-in detector, `--seg-plugin`, `--peaks-file`, or `--moves-file`), before sketching. It requires `--crane-hmm FILE` (e.g., `CRANE/train/models/hmm_256.tsv`) and `--crane-params p_stay,p_skip,var_scale,blend`, and cannot be combined with `--events-file`. The library (`make -C CRANE/src libcrane.so`) is loaded and the HMM is precomputed once at startup, then shared read-only by all threads. CRANE's other parameters use its defaults (window 20, prune threshold 1e-6, stay threshold 0.5, noise and stay removal on). Correction can merge events, so a chunk may have fewer events afterwards.
+`--crane` corrects the events of each chunk with [CRANE](https://github.com/STORMgroup/CRANE), right after segmentation and normalization and before sketching. CRANE uses a hidden Markov model (HMM) of the nanopore signal to merge events that come from the same k-mer and to reduce noise. It works with the built-in event detector, `--seg-plugin`, `--peaks-file` and `--moves-file`, but not with `--events-file`.
 
 ```bash
-rawhash2 -x r10 --crane ./libcrane.so --crane-hmm hmm_256.tsv --crane-params 0.075,0.02,4,0.5 -t 32 ref.ind pod5_files/ > mapping.paf
+git clone https://github.com/STORMgroup/CRANE.git && make -C CRANE/src libcrane.so
+rawhash2 -x r10 -w 0 -p pore_model.txt -d ref.ind ref.fasta
+rawhash2 -x r10 --crane CRANE/src/libcrane.so --crane-hmm CRANE/train/models/hmm_256.tsv --crane-params 0.15,0.06,8,0.4 -t 32 ref.ind pod5_files/ > mapping.paf
 ```
+
+`--crane`, `--crane-hmm` and `--crane-params` must be given together. `--crane-params` takes four numbers: the probability that the next event comes from the same k-mer (`p_stay`), the probability that a k-mer has no event (`p_skip`), the scale of the variance of the HMM (`var_scale`), and the weight of the expected event in the corrected event (`blend`). These values were tuned for R10.4.1 reads, `-w 0` and the HMM with 256 states:
+
+| Segmentation | With homopolymer compression (default) | Without (`--sig-diff -1`, also when indexing) |
+|---|---|---|
+| Built-in event detector (`-x r10`) | `0.15,0.06,8,0.4` | `0.145,0.035,4,0.6` |
+| [Campolina](https://github.com/lbcb-sci/Campolina) as `--seg-plugin` | `0,0.09,8,0.4` | `0.08,0.015,6,0.6` |
+
+CRANE's other parameters keep their defaults (window 20, prune threshold 1e-6, stay threshold 0.5, noise and stay removal on). The library is loaded and the HMM is prepared once at the start, and all threads share them. A chunk can have fewer events after the correction. The PAF output has the time of segmentation (`st:f:`) and of CRANE (`ct:f:`) for each read in milliseconds, and RawHash2 prints a summary of both at the end.
 
 ## Sequence Until (Real-Time Abundance Estimation)
 
