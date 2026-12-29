@@ -280,6 +280,55 @@ void align_chain(mm_reg1_t *chain, mm128_t* anchors, const ri_idx_t *ri, const f
 	}
 }
 
+/* Measurements for the experiments of the CRANE paper, switched on in the environment:
+ *   RI_DUMP_EVENTS=FILE  write the events of each chunk after segmentation, normalization and CRANE to FILE
+ *                        (char read[40], uint32_t chunk, uint32_t n, float events[n])
+ *   RI_TIME_HPC=1        time homopolymer compression as its own pass over the events of each chunk */
+extern uint32_t dynamic_quantize(float signal, float fine_min, float fine_max, float fine_range, uint32_t n_buckets);
+static pthread_once_t ri_measure_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t ri_dump_lock = PTHREAD_MUTEX_INITIALIZER;
+static FILE *ri_dump_file = 0;
+static int ri_time_hpc = 0;
+
+static void ri_measure_init(void)
+{
+	const char *fn = getenv("RI_DUMP_EVENTS");
+	ri_dump_file = fn ? fopen(fn, "wb") : 0;
+	ri_time_hpc = getenv("RI_TIME_HPC") != 0;
+}
+
+static void ri_measure_events(const ri_idx_t *ri, void *km, const char *read, ri_reg1_t *reg, const float *events, uint32_t n)
+{
+	pthread_once(&ri_measure_once, ri_measure_init);
+	if (events && n > 0 && ri_dump_file) {
+		char name[40] = {0};
+		uint32_t head[2] = {reg->i_chunk, n};
+		strncpy(name, read, sizeof(name) - 1);
+		pthread_mutex_lock(&ri_dump_lock);
+		fwrite(name, 1, sizeof(name), ri_dump_file);
+		fwrite(head, sizeof(uint32_t), 2, ri_dump_file);
+		fwrite(events, sizeof(float), n, ri_dump_file);
+		pthread_mutex_unlock(&ri_dump_lock);
+	}
+	if (events && n > 0 && ri_time_hpc) {
+		/* keeps an event only if its quantized value differs from that of the previous kept event (--sig-diff 0) */
+		float *kept = (float*)ri_kmalloc(km, n * sizeof(float));
+		double start = ri_realtime();
+		uint32_t i, k = 1, last = dynamic_quantize(events[0], ri->fine_min, ri->fine_max, ri->fine_range, ri->n_buckets);
+		kept[0] = events[0];
+		for (i = 1; i < n; ++i) {
+			uint32_t q = dynamic_quantize(events[i], ri->fine_min, ri->fine_max, ri->fine_range, ri->n_buckets);
+			if (q == last) continue;
+			last = q;
+			kept[k++] = events[i];
+		}
+		reg->t_hpc += ri_realtime() - start;
+		reg->n_events_hpc += k;
+		ri_kfree(km, kept);
+	}
+	reg->i_chunk++;
+}
+
 void ri_map_frag(const ri_idx_t *ri,
 				const uint32_t s_len,
 				const float *sig,
@@ -384,6 +433,7 @@ void ri_map_frag(const ri_idx_t *ri,
 	}
 
 	reg->t_seg += ri_realtime() - seg_t;
+	if (events) reg->n_events_before += n_events;
 
 	/* --crane: correct the segmented, normalized events of this chunk in place (never lengthens them).
 	 * Runs before the min_events check, DTW event storage, and sketching, so all of them use the
@@ -403,6 +453,8 @@ void ri_map_frag(const ri_idx_t *ri,
 	ri_signaltime += ri_realtime() - signal_t;
 	#endif
 
+	if (events) reg->n_events += n_events;
+	ri_measure_events(ri, b->km, qname, reg, events, n_events);
 	if(n_events < opt->min_events) {
 		if(events){ri_kfree(b->km, events); events = NULL;}
 		return;
@@ -478,7 +530,9 @@ void ri_map_frag(const ri_idx_t *ri,
 	// uint64_t *seed_mini;
 
 	//Seeding
+	int64_t n_kept_anchors = reg->n_prev_anchors; /* anchors of earlier chunks, which n_seed_pos includes */
 	seed_hits = collect_seed_hits(b->km, (opt->flag&RI_M_ALL_CHAINS)?1:0, opt->mid_occ, opt->max_max_occ, opt->occ_dist, ri, qname, reg, &riv, n_events, &n_seed_pos, &rep_len);
+	reg->n_seed_matches += (uint64_t)(n_seed_pos - n_kept_anchors);
 	uint32_t n_seeds_generated = (uint32_t)riv.n; /* save before free for debug output */
 	if(riv.a){ri_kfree(b->km, riv.a); riv.a = NULL; riv.n = riv.m = 0;}
 	// ri_kfree(b->km, seed_mini);
@@ -733,6 +787,7 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 	}
 
 	if(reg->n_maps == 0 && reg->creg && reg->creg[0].mapq > opt->min_mapq){
+		reg->best_only = 1;
 		reg->n_maps++;
 		reg->maps = (ri_map_t*)ri_krealloc(0, reg->maps, reg->n_maps*sizeof(ri_map_t));
 		reg->maps[reg->n_maps-1].c_id = 0;
@@ -772,6 +827,8 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 			sprintf(buffer, "\tsm:f:0"); strcat(tags, buffer);
 		}
 		sprintf(buffer, "\tst:f:%.6f\tct:f:%.6f", reg->t_seg * 1000, reg->t_crane * 1000); strcat(tags, buffer);
+		sprintf(buffer, "\tsd:i:%llu\tfb:i:%d\te0:i:%u\te1:i:%u\tht:f:%.6f\thk:i:%u", (unsigned long long)reg->n_seed_matches, reg->best_only,
+			reg->n_events_before, reg->n_events, reg->t_hpc * 1000, reg->n_events_hpc); strcat(tags, buffer);
 
 		reg->read_id = read_id;
 		reg->read_name = read_name;
@@ -800,6 +857,8 @@ void ri_map_finalize(const ri_idx_t *ri, const ri_mapopt_t *opt,
 			sprintf(buffer, "\ts1:i:%d", chains[c_id].score); strcat(tags, buffer);
 			sprintf(buffer, "\tsm:f:%.2f", mean_chain_score); strcat(tags, buffer);
 			sprintf(buffer, "\tst:f:%.6f\tct:f:%.6f", reg->t_seg * 1000, reg->t_crane * 1000); strcat(tags, buffer);
+			sprintf(buffer, "\tsd:i:%llu\tfb:i:%d\te0:i:%u\te1:i:%u\tht:f:%.6f\thk:i:%u", (unsigned long long)reg->n_seed_matches, reg->best_only,
+				reg->n_events_before, reg->n_events, reg->t_hpc * 1000, reg->n_events_hpc); strcat(tags, buffer);
 
 			/* Append DTW alignment tags when CIGAR output is enabled */
 			if (cigar_results && cigar_results[m].alignment) {
@@ -883,6 +942,9 @@ static void map_worker_for(void *_data,
 	reg0->offset = 0, reg0->n_prev_anchors = 0, reg0->n_cregs = 0;
 	reg0->t_seg = reg0->t_crane = reg0->t_map = 0.0;
 	reg0->n_chunks = 0;
+	reg0->n_seed_matches = 0, reg0->best_only = 0;
+	reg0->n_events_before = reg0->n_events = reg0->n_events_hpc = reg0->i_chunk = 0;
+	reg0->t_hpc = 0.0;
 
 	ri_sig_t* sig = s->sig[i];
 #ifndef NPOD5RH

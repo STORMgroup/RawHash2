@@ -50,6 +50,14 @@ typedef struct ri_reg1_s{
 	 * --crane correction; t_map: whole per-read mapping time (the mt:f: tag). */
 	double t_seg, t_crane, t_map;
 	uint32_t n_chunks; /* chunks processed (the ci:i: tag) */
+
+	/* Measurements for the experiments of the CRANE paper. They change no mapping decision. */
+	uint64_t n_seed_matches;             /* sd:i: seed matches before chaining, over all chunks */
+	int best_only;                       /* fb:i: 1 if the best mapping is reported without a confident decision */
+	uint32_t n_events_before, n_events;  /* e0:i:, e1:i: events before and after --crane */
+	double t_hpc;                        /* ht:f: time of homopolymer compression (RI_TIME_HPC=1) */
+	uint32_t n_events_hpc;               /* hk:i: events after homopolymer compression (RI_TIME_HPC=1) */
+	uint32_t i_chunk;                    /* number of the current chunk */
 } ri_reg1_t;
 
 typedef struct pipeline_ms{

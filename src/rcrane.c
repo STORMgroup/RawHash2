@@ -51,8 +51,10 @@ ri_crane_t *ri_crane_load(const char *fn, const char *hmm, const char *params)
 		dlclose(c->dl); free(c);
 		return 0;
 	}
+	/* RI_CRANE_NOISE=0 and RI_CRANE_STAYS=0 (environment) switch off one of the two mechanisms of CRANE */
+	const char *noise = getenv("RI_CRANE_NOISE"), *stays = getenv("RI_CRANE_STAYS");
 	if ((c->model = load(hmm, p[0], p[1], p[2], RI_CRANE_WINDOW, p[3], RI_CRANE_PRUNE, RI_CRANE_STAY_THR,
-	                     RI_CRANE_NOISE, RI_CRANE_STAYS)) == 0) {
+	                     noise ? atoi(noise) : RI_CRANE_NOISE, stays ? atoi(stays) : RI_CRANE_STAYS)) == 0) {
 		fprintf(stderr, "[ERROR] failed to load CRANE model '%s'\n", hmm);
 		dlclose(c->dl); free(c);
 		return 0;
